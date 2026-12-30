@@ -40,6 +40,9 @@ typedef struct options {
     unsigned long frames; /* 0 = run until quit */
     bool unthrottled;
     bool mute;
+    int palette;
+    unsigned turbo; /* emulated frames per displayed frame while fast-forwarding */
+    input_keymap keymap;
 } options;
 
 /* ---------------------------------------------------------------- files */
@@ -143,21 +146,8 @@ static char *sibling_path(const char *rom_path, const char *ext)
 
 /* ---------------------------------------------------------------- input */
 
-/* Bit index into the GB_BTN_* mask, or -1 if the key is not a pad button. */
-static int button_for_key(int key)
-{
-    switch (key) {
-    case 'd': case TERM_KEY_RIGHT: return 0;
-    case 'a': case TERM_KEY_LEFT: return 1;
-    case 'w': case TERM_KEY_UP: return 2;
-    case 's': case TERM_KEY_DOWN: return 3;
-    case 'x': return 4;                /* A */
-    case 'z': return 5;                /* B */
-    case TERM_KEY_BACKSPACE: return 6; /* Select */
-    case TERM_KEY_ENTER: return 7;     /* Start */
-    default: return -1;
-    }
-}
+/* Keys with a fixed meaning: they cannot be bound to a pad button. */
+#define COMMAND_KEYS "qpmklofc0123456789"
 
 /*
  * Command keys act once per physical press. Both PRESS auto-repeat (Windows)
@@ -189,9 +179,15 @@ static int usage(void)
             "  --frames N       quit after N frames\n"
             "  --unthrottled    do not sleep between frames (implies --mute)\n"
             "  --mute           start with sound off\n"
+            "  --palette NAME   green (default), gray, dmg or pocket\n"
+            "  --turbo N        fast-forward speed, 2-16 (default 4)\n"
+            "  --bind BTN=KEY   remap a button; repeatable. BTN: up down left right\n"
+            "                   a b start select. KEY: a character, or up down left\n"
+            "                   right enter backspace space\n"
             "\n"
             "keys: arrows/WASD d-pad, X = A, Z = B, Enter = Start, Backspace = Select\n"
-            "      P pause, M mute, K save state, L load state, O debug overlay, Q quit\n");
+            "      P pause, F fast-forward, M mute, C palette, O debug overlay, Q quit\n"
+            "      0-9 select state slot, K save state, L load state\n");
     return 3;
 }
 
@@ -202,6 +198,8 @@ static bool parse_options(int argc, char **argv, options *opt)
     memset(opt, 0, sizeof *opt);
     opt->color_auto = true;
     opt->hold_ms = 100;
+    opt->turbo = 4;
+    input_keymap_default(&opt->keymap);
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--color") == 0 && i + 1 < argc) {
             const char *mode = argv[++i];
@@ -224,6 +222,19 @@ static bool parse_options(int argc, char **argv, options *opt)
             opt->unthrottled = true;
         } else if (strcmp(argv[i], "--mute") == 0) {
             opt->mute = true;
+        } else if (strcmp(argv[i], "--palette") == 0 && i + 1 < argc) {
+            opt->palette = render_palette_by_name(argv[++i]);
+            if (opt->palette < 0)
+                return false;
+        } else if (strcmp(argv[i], "--turbo") == 0 && i + 1 < argc) {
+            opt->turbo = (unsigned)strtoul(argv[++i], NULL, 10);
+            if (opt->turbo < 2 || opt->turbo > 16)
+                return false;
+        } else if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
+            if (!input_keymap_bind(&opt->keymap, argv[++i], COMMAND_KEYS)) {
+                fprintf(stderr, "dmg-tty: invalid binding '%s'\n", argv[i]);
+                return false;
+            }
         } else if (argv[i][0] == '-' || opt->rom_path) {
             return false;
         } else {
@@ -286,6 +297,9 @@ int main(int argc, char **argv)
     uint8_t *data, *state = NULL;
     size_t size = 0, state_size, state_len = 0;
     char *sav_path, *state_path;
+    char state_ext[] = ".state0"; /* last character is the slot digit */
+    uint64_t last_turbo = 0, last_palette = 0;
+    bool turbo = false;
     char message[96] = "";
     uint64_t message_until = 0;
     uint64_t next_frame, fps_window_start, target_cycles;
@@ -316,7 +330,7 @@ int main(int argc, char **argv)
 
     /* Battery-backed cartridge RAM lives next to the ROM as <name>.sav. */
     sav_path = sibling_path(opt.rom_path, ".sav");
-    state_path = sibling_path(opt.rom_path, ".state");
+    state_path = sibling_path(opt.rom_path, state_ext);
     if (gb_cart_save_size(&cart) && sav_path) {
         size_t sav_size = 0;
         uint8_t *sav = read_file(sav_path, &sav_size);
@@ -343,6 +357,7 @@ int main(int argc, char **argv)
         opt.color = bits >= 24 ? RENDER_TRUECOLOR : bits >= 8 ? RENDER_256 : RENDER_16;
     }
     render_init(&r, opt.color);
+    render_set_palette(&r, opt.palette);
     term_size(&cols, &rows);
     render_resize(&r, cols, rows);
     input_init(&in, (uint64_t)opt.hold_ms * 1000000u);
@@ -359,7 +374,7 @@ int main(int argc, char **argv)
         for (i = 0; i < n; i++) {
             const int key = events[i].key;
             const term_action action = events[i].action;
-            const int button = button_for_key(key);
+            const int button = input_keymap_lookup(&opt.keymap, key);
 
             if (button >= 0) {
                 input_event(&in, button, action, now);
@@ -367,6 +382,20 @@ int main(int argc, char **argv)
                 quit = true;
             } else if (key == 'p' && toggle_fired(&last_pause, action, now)) {
                 paused = !paused;
+            } else if (key == 'f' && toggle_fired(&last_turbo, action, now)) {
+                turbo = !turbo;
+            } else if (key == 'c' && toggle_fired(&last_palette, action, now)) {
+                snprintf(message, sizeof message, "palette: %s%s",
+                         render_set_palette(&r, r.palette + 1),
+                         r.color == RENDER_16 ? " (no effect in 16-colour mode)" : "");
+                message_until = now + 2000000000u;
+            } else if (key >= '0' && key <= '9' && action != TERM_RELEASE) {
+                /* Selecting a slot only changes which file K and L use. */
+                state_ext[sizeof state_ext - 2] = (char)key;
+                free(state_path);
+                state_path = sibling_path(opt.rom_path, state_ext);
+                snprintf(message, sizeof message, "state slot %c", key);
+                message_until = now + 2000000000u;
             } else if (key == 'm' && toggle_fired(&last_mute, action, now)) {
                 muted = !muted;
                 snprintf(message, sizeof message, "%s",
@@ -378,7 +407,8 @@ int main(int argc, char **argv)
             } else if (key == 'k' && toggle_fired(&last_save, action, now)) {
                 state_len = state ? gb_state_save(&g, state, state_size) : 0;
                 if (state_len && state_path && write_file(state_path, state, state_len))
-                    snprintf(message, sizeof message, "state saved");
+                    snprintf(message, sizeof message, "state saved to slot %c",
+                             state_ext[sizeof state_ext - 2]);
                 else
                     snprintf(message, sizeof message, "state save FAILED");
                 message_until = now + 2000000000u;
@@ -389,9 +419,11 @@ int main(int argc, char **argv)
                     target_cycles = g.cycles;
                     /* The snapshot carries the rate it was taken with. */
                     gb_apu_set_sample_rate(&g.apu, have_audio ? AUDIO_RATE : 0);
-                    snprintf(message, sizeof message, "state loaded");
+                    snprintf(message, sizeof message, "state loaded from slot %c",
+                             state_ext[sizeof state_ext - 2]);
                 } else {
-                    snprintf(message, sizeof message, "no compatible state to load");
+                    snprintf(message, sizeof message, "slot %c: no compatible state",
+                             state_ext[sizeof state_ext - 2]);
                 }
                 free(file);
                 message_until = now + 2000000000u;
@@ -402,13 +434,17 @@ int main(int argc, char **argv)
         t0 = term_now_ns();
         gb_set_buttons(&g, input_buttons(&in, now));
         if (!paused) {
-            /* An absolute target keeps instruction overshoot from piling up. */
-            target_cycles += GB_TCYCLES_PER_FRAME;
+            /*
+             * An absolute target keeps instruction overshoot from piling up.
+             * Fast-forward simply emulates several frames per displayed one:
+             * the joypad is held for all of them and only the last is drawn.
+             */
+            target_cycles += (uint64_t)GB_TCYCLES_PER_FRAME * (turbo ? opt.turbo : 1);
             if (g.cycles < target_cycles)
                 gb_run(&g, target_cycles - g.cycles);
         }
         if (have_audio)
-            pump_audio(&g, !paused && !muted);
+            pump_audio(&g, !paused && !muted && !turbo); /* sped-up sound is just noise */
         t1 = term_now_ns();
         emu_ms = (double)(t1 - t0) / 1e6;
 
@@ -454,8 +490,9 @@ int main(int argc, char **argv)
             else if (r.out_w == 0)
                 snprintf(status_line, sizeof status_line, " terminal too small");
             else
-                snprintf(status_line, sizeof status_line, " %s%s  %.0f fps  %dx%d%s",
-                         cart.title[0] ? cart.title : "dmg-tty", paused ? "  [PAUSED]" : "", fps,
+                snprintf(status_line, sizeof status_line, " %s%s%s  %.0f fps  %dx%d%s",
+                         cart.title[0] ? cart.title : "dmg-tty", paused ? "  [PAUSED]" : "",
+                         turbo ? "  [FAST]" : "", fps,
                          r.out_w, r.out_h, interactive ? "" : "  (no keyboard: stdin is not a console)");
             render_status(&r, status_line);
             term_write(r.buf, r.len);

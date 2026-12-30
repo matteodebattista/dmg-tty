@@ -3,3 +3,5 @@
 /tests/roms/
 *.sav
 *.state
+*.state[0-9]
+*.sav.tmp

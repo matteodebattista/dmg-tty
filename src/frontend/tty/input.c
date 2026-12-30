@@ -20,6 +20,80 @@
  * every tap last as long as the repeat delay; we choose short taps.
  */
 
+/* ------------------------------------------------------------- key map */
+
+static const char *const button_names[INPUT_BUTTONS] = {
+    "right", "left", "up", "down", "a", "b", "select", "start"
+};
+
+void input_keymap_default(input_keymap *map)
+{
+    static const input_keymap defaults = { {
+        { 'd', TERM_KEY_RIGHT }, { 'a', TERM_KEY_LEFT }, { 'w', TERM_KEY_UP },
+        { 's', TERM_KEY_DOWN }, { 'x', 0 }, { 'z', 0 },
+        { TERM_KEY_BACKSPACE, 0 }, { TERM_KEY_ENTER, 0 }
+    } };
+    *map = defaults;
+}
+
+static int parse_key(const char *name)
+{
+    static const struct { const char *name; int key; } named[] = {
+        { "up", TERM_KEY_UP }, { "down", TERM_KEY_DOWN }, { "left", TERM_KEY_LEFT },
+        { "right", TERM_KEY_RIGHT }, { "enter", TERM_KEY_ENTER },
+        { "backspace", TERM_KEY_BACKSPACE }, { "space", ' ' }
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof named / sizeof named[0]; i++)
+        if (strcmp(name, named[i].name) == 0)
+            return named[i].key;
+    if (name[0] > 0x20 && name[0] < 0x7F && name[1] == '\0')
+        return name[0] >= 'A' && name[0] <= 'Z' ? name[0] - 'A' + 'a' : name[0];
+    return 0;
+}
+
+bool input_keymap_bind(input_keymap *map, const char *spec, const char *reserved)
+{
+    const char *eq = strchr(spec, '=');
+    int button, key, b, k;
+
+    if (!eq)
+        return false;
+    for (button = 0; button < INPUT_BUTTONS; button++)
+        if (strlen(button_names[button]) == (size_t)(eq - spec) &&
+            strncmp(spec, button_names[button], (size_t)(eq - spec)) == 0)
+            break;
+    key = parse_key(eq + 1);
+    if (button == INPUT_BUTTONS || key == 0)
+        return false;
+    if (key < 256 && reserved && strchr(reserved, key))
+        return false;
+
+    /* A key drives one button only: take it away from whoever had it. */
+    for (b = 0; b < INPUT_BUTTONS; b++)
+        for (k = 0; k < 2; k++)
+            if (map->keys[b][k] == key)
+                map->keys[b][k] = 0;
+    map->keys[button][0] = key;
+    map->keys[button][1] = 0;
+    return true;
+}
+
+int input_keymap_lookup(const input_keymap *map, int key)
+{
+    int b;
+
+    if (key == 0)
+        return -1;
+    for (b = 0; b < INPUT_BUTTONS; b++)
+        if (map->keys[b][0] == key || map->keys[b][1] == key)
+            return b;
+    return -1;
+}
+
+/* ------------------------------------------------------- button state */
+
 void input_init(input_state *in, uint64_t tap_hold_ns)
 {
     memset(in, 0, sizeof *in);

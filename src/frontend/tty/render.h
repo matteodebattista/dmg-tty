@@ -23,8 +23,12 @@ typedef enum render_color {
     RENDER_16         /* the four greys of the basic ANSI palette */
 } render_color;
 
+#define RENDER_PALETTES 4
+
 typedef struct renderer {
     render_color color;
+    int palette;          /* 0 .. RENDER_PALETTES-1 */
+    char fg[4][24], bg[4][24]; /* SGR parameters per shade, for mode + palette */
     int cols, rows;       /* terminal size in cells */
     int out_w, out_h;     /* image size in pixels (out_h is even) */
     int off_x, off_y;     /* top-left cell of the image */
@@ -54,6 +58,16 @@ void render_status(renderer *r, const char *text);
 
 /* Draws text lines over the top-left corner (debug overlay). */
 void render_overlay(renderer *r, const char *const *lines, int count);
+
+/*
+ * Selects one of the built-in shade palettes (index wraps around) and
+ * returns its name. No effect on the image in 16-colour mode, where only
+ * the four ANSI greys are available.
+ */
+const char *render_set_palette(renderer *r, int index);
+
+/* Index of the palette called `name`, or -1. */
+int render_palette_by_name(const char *name);
 
 /* Forces a clear + full redraw on the next frame. */
 void render_invalidate(renderer *r);

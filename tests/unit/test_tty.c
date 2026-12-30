@@ -137,6 +137,67 @@ static void test_render_colors_and_status(void)
     render_free(&r);
 }
 
+static void test_render_palettes(void)
+{
+    renderer r;
+
+    memset(fb, 0, sizeof fb);
+    render_init(&r, RENDER_TRUECOLOR);
+    render_resize(&r, 160, 73);
+    draw(&r);
+    draw(&r);
+    CHECK_EQ(r.len, 0);
+
+    /* Switching palette repaints everything in the new colours. */
+    CHECK(strcmp(render_set_palette(&r, 1), "gray") == 0);
+    draw(&r);
+    CHECK_EQ(count(&r, "\x1b[48;2;255;255;255m"), 72);
+    CHECK(!contains(&r, "224;248;208"));
+
+    CHECK(strcmp(render_set_palette(&r, RENDER_PALETTES), "green") == 0); /* wraps */
+    CHECK(strcmp(render_set_palette(&r, -1), "pocket") == 0);
+    CHECK_EQ(render_palette_by_name("dmg"), 2);
+    CHECK_EQ(render_palette_by_name("nope"), -1);
+    render_free(&r);
+
+    render_init(&r, RENDER_256);
+    render_resize(&r, 160, 73);
+    render_set_palette(&r, render_palette_by_name("gray"));
+    draw(&r);
+    CHECK(contains(&r, "\x1b[48;5;231m"));
+    render_free(&r);
+}
+
+static void test_keymap(void)
+{
+    input_keymap map;
+
+    input_keymap_default(&map);
+    CHECK_EQ(input_keymap_lookup(&map, 'd'), 0);
+    CHECK_EQ(input_keymap_lookup(&map, TERM_KEY_RIGHT), 0);
+    CHECK_EQ(input_keymap_lookup(&map, 'x'), 4);
+    CHECK_EQ(input_keymap_lookup(&map, TERM_KEY_ENTER), 7);
+    CHECK_EQ(input_keymap_lookup(&map, 'j'), -1);
+    CHECK_EQ(input_keymap_lookup(&map, 0), -1); /* unused slots never match */
+
+    CHECK(input_keymap_bind(&map, "a=J", "qp")); /* case-insensitive key */
+    CHECK_EQ(input_keymap_lookup(&map, 'j'), 4);
+    CHECK_EQ(input_keymap_lookup(&map, 'x'), -1); /* old key released */
+
+    CHECK(input_keymap_bind(&map, "b=space", "qp"));
+    CHECK_EQ(input_keymap_lookup(&map, ' '), 5);
+    CHECK(input_keymap_bind(&map, "start=up", "qp")); /* steals the arrow from the d-pad */
+    CHECK_EQ(input_keymap_lookup(&map, TERM_KEY_UP), 7);
+    CHECK_EQ(input_keymap_lookup(&map, 'w'), 2);
+
+    CHECK(!input_keymap_bind(&map, "a=q", "qp"));     /* reserved command key */
+    CHECK(!input_keymap_bind(&map, "turbo=t", "qp")); /* unknown button */
+    CHECK(!input_keymap_bind(&map, "a=", "qp"));
+    CHECK(!input_keymap_bind(&map, "a=jk", "qp"));
+    CHECK(!input_keymap_bind(&map, "a", "qp"));
+    CHECK_EQ(input_keymap_lookup(&map, 'j'), 4); /* failures change nothing */
+}
+
 static void test_input_press_release(void)
 {
     input_state in;
@@ -187,6 +248,8 @@ int main(void)
     RUN(test_render_layout);
     RUN(test_render_diff);
     RUN(test_render_colors_and_status);
+    RUN(test_render_palettes);
+    RUN(test_keymap);
     RUN(test_input_press_release);
     RUN(test_input_tap);
     RUN(test_input_opposites);

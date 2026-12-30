@@ -69,13 +69,21 @@ terminal): with redirected stdin there is no keyboard.
 | X / Z | A / B |
 | Enter / Backspace | Start / Select |
 | P | Pause |
+| F | Fast-forward on / off (4x, see `--turbo`) |
 | M | Mute / unmute |
-| K / L | Save / load state (`<rom>.state`) |
+| C | Cycle palette: green, gray, dmg, pocket |
+| 0-9 | Select the save-state slot |
+| K / L | Save / load state in the selected slot (`<rom>.state0` .. `.state9`) |
 | O | Debug overlay (registers, timings) |
 | Q, Ctrl+C | Quit |
 
-Options: `--color auto|truecolor|256|16`, `--hold-ms N`, `--frames N`,
-`--unthrottled`, `--mute`.
+Options: `--color auto|truecolor|256|16`, `--palette NAME`, `--turbo N`,
+`--mute`, `--hold-ms N`, `--frames N`, `--unthrottled`.
+
+Buttons can be remapped with `--bind BUTTON=KEY` (repeatable), for example
+`--bind a=j --bind b=k --bind start=space`. Buttons: `up down left right a b
+start select`. Keys: a single character, or `up down left right enter backspace
+space`. The command keys in the table above cannot be bound.
 
 Battery-backed cartridge RAM lives in `<rom>.sav`. It is written a couple of
 seconds after the game changes it and again on exit, always through a

@@ -7,16 +7,23 @@
 #define FB_W 160
 #define FB_H 144
 
-/* SGR parameters for the four DMG shades, lightest first. */
-static const char *const fg_codes[3][4] = {
-    { "38;2;224;248;208", "38;2;136;192;112", "38;2;52;104;86", "38;2;8;24;32" },
-    { "38;5;194", "38;5;107", "38;5;23", "38;5;16" },
-    { "97", "37", "90", "30" }
-};
-static const char *const bg_codes[3][4] = {
-    { "48;2;224;248;208", "48;2;136;192;112", "48;2;52;104;86", "48;2;8;24;32" },
-    { "48;5;194", "48;5;107", "48;5;23", "48;5;16" },
-    { "107", "47", "100", "40" }
+/*
+ * Shade palettes, lightest first. Each has 24-bit colours and hand-picked
+ * xterm-256 equivalents (an automatic nearest match loses the tint).
+ */
+static const struct {
+    const char *name;
+    uint8_t rgb[4][3];
+    uint8_t xterm[4];
+} palettes[RENDER_PALETTES] = {
+    { "green", { { 224, 248, 208 }, { 136, 192, 112 }, { 52, 104, 86 }, { 8, 24, 32 } },
+      { 194, 107, 23, 16 } },
+    { "gray", { { 255, 255, 255 }, { 170, 170, 170 }, { 85, 85, 85 }, { 0, 0, 0 } },
+      { 231, 248, 240, 16 } },
+    { "dmg", { { 155, 188, 15 }, { 139, 172, 15 }, { 48, 98, 48 }, { 15, 56, 15 } },
+      { 142, 106, 22, 16 } },
+    { "pocket", { { 196, 207, 161 }, { 139, 149, 109 }, { 77, 83, 60 }, { 31, 31, 31 } },
+      { 187, 101, 239, 234 } }
 };
 
 /* ------------------------------------------------------------ buffer */
@@ -60,10 +67,50 @@ static void move_to(renderer *r, int row, int col)
 
 /* ------------------------------------------------------------ layout */
 
+const char *render_set_palette(renderer *r, int index)
+{
+    static const char *const ansi_fg[4] = { "97", "37", "90", "30" };
+    static const char *const ansi_bg[4] = { "107", "47", "100", "40" };
+    int i;
+
+    r->palette = ((index % RENDER_PALETTES) + RENDER_PALETTES) % RENDER_PALETTES;
+    for (i = 0; i < 4; i++) {
+        const uint8_t *c = palettes[r->palette].rgb[i];
+        const int x = palettes[r->palette].xterm[i];
+        switch (r->color) {
+        case RENDER_TRUECOLOR:
+            snprintf(r->fg[i], sizeof r->fg[i], "38;2;%d;%d;%d", c[0], c[1], c[2]);
+            snprintf(r->bg[i], sizeof r->bg[i], "48;2;%d;%d;%d", c[0], c[1], c[2]);
+            break;
+        case RENDER_256:
+            snprintf(r->fg[i], sizeof r->fg[i], "38;5;%d", x);
+            snprintf(r->bg[i], sizeof r->bg[i], "48;5;%d", x);
+            break;
+        default:
+            snprintf(r->fg[i], sizeof r->fg[i], "%s", ansi_fg[i]);
+            snprintf(r->bg[i], sizeof r->bg[i], "%s", ansi_bg[i]);
+            break;
+        }
+    }
+    r->full = true; /* every cell changes colour */
+    return palettes[r->palette].name;
+}
+
+int render_palette_by_name(const char *name)
+{
+    int i;
+
+    for (i = 0; i < RENDER_PALETTES; i++)
+        if (strcmp(name, palettes[i].name) == 0)
+            return i;
+    return -1;
+}
+
 void render_init(renderer *r, render_color color)
 {
     memset(r, 0, sizeof *r);
     r->color = color;
+    render_set_palette(r, 0);
 }
 
 void render_free(renderer *r)
@@ -137,8 +184,6 @@ void render_begin(renderer *r)
 
 void render_frame(renderer *r, const uint8_t *fb)
 {
-    const char *const *fg = fg_codes[r->color];
-    const char *const *bg = bg_codes[r->color];
     int cy, cx;
 
     for (cy = 0; cy < r->out_h / 2; cy++) {
@@ -166,7 +211,7 @@ void render_frame(renderer *r, const uint8_t *fb)
                 /* Solid cell: a space needs just the background colour. */
                 if (cur_bg != b) {
                     puts_(r, "\x1b[");
-                    puts_(r, bg[b]);
+                    puts_(r, r->bg[b]);
                     puts_(r, "m");
                     cur_bg = b;
                 }
@@ -175,12 +220,12 @@ void render_frame(renderer *r, const uint8_t *fb)
                 if (cur_fg != t || cur_bg != b) {
                     puts_(r, "\x1b[");
                     if (cur_fg != t) {
-                        puts_(r, fg[t]);
+                        puts_(r, r->fg[t]);
                         if (cur_bg != b)
                             puts_(r, ";");
                     }
                     if (cur_bg != b)
-                        puts_(r, bg[b]);
+                        puts_(r, r->bg[b]);
                     puts_(r, "m");
                     cur_fg = t;
                     cur_bg = b;

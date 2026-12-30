@@ -104,6 +104,7 @@ static int translate_key(const KEY_EVENT_RECORD *k)
     case VK_RIGHT: return TERM_KEY_RIGHT;
     case VK_RETURN: return TERM_KEY_ENTER;
     case VK_BACK: return TERM_KEY_BACKSPACE;
+    case VK_SPACE: return ' ';
     default: break;
     }
     /* Use the layout-independent virtual key for letters and digits: the
