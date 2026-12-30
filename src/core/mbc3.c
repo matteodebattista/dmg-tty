@@ -8,9 +8,10 @@
  *   0x4000-0x5FFF  0x00-0x03: RAM bank, 0x08-0x0C: RTC register at 0xA000
  *   0x6000-0x7FFF  writing 0 then 1 latches the clock into the readable copy
  *
- * The RTC runs on EMULATED time (it is clocked by gb_tick), so it is
- * deterministic and stops while the emulator is paused or closed. Mapping it
- * to wall-clock time is a frontend decision and is not done here.
+ * While the machine runs, the RTC is clocked by EMULATED time (gb_tick), so
+ * it stays deterministic and pauses with the emulator. The time spent with
+ * the emulator closed is added when a save file is imported, from the
+ * timestamp stored in it (see gb_cart_save_import).
  */
 
 #define GB_TCYCLES_PER_SECOND 4194304u
@@ -75,10 +76,12 @@ static void mbc3_write_ram(gb_cart *c, uint16_t addr, uint8_t value)
     if (mbc3_rtc_selected(c)) {
         const unsigned reg = c->m.mbc3.select - 0x08u;
         c->m.mbc3.rtc[reg] = value & rtc_mask[reg];
+        c->save_dirty = true;
         if (reg == RTC_S)
             c->m.mbc3.subsecond = 0; /* writing seconds restarts the divider */
     } else if (c->ram && c->m.mbc3.select <= 0x03) {
         c->ram[((size_t)c->m.mbc3.select * 0x2000 + (addr - 0xA000u)) % c->ram_size] = value;
+        c->save_dirty = true;
     }
 }
 
@@ -118,6 +121,27 @@ static void mbc3_tick(gb_cart *c, unsigned tcycles)
         c->m.mbc3.subsecond -= GB_TCYCLES_PER_SECOND;
         mbc3_advance_second(c->m.mbc3.rtc);
     }
+}
+
+/* Adds wall-clock time that passed while the cartridge was "in a drawer". */
+void gb_cart_mbc3_advance(gb_cart *c, uint64_t seconds)
+{
+    uint8_t *rtc = c->m.mbc3.rtc;
+    uint64_t total, days;
+
+    if (!c->m.mbc3.has_rtc || (rtc[RTC_DH] & RTC_DH_HALT) || seconds == 0)
+        return;
+    total = (uint64_t)rtc[RTC_S] + 60u * rtc[RTC_M] + 3600u * rtc[RTC_H] +
+            86400u * (uint64_t)(((unsigned)rtc[RTC_DH] & 1u) << 8 | rtc[RTC_DL]) + seconds;
+    days = total / 86400u;
+    rtc[RTC_S] = (uint8_t)(total % 60u);
+    rtc[RTC_M] = (uint8_t)(total / 60u % 60u);
+    rtc[RTC_H] = (uint8_t)(total / 3600u % 24u);
+    if (days > 511)
+        rtc[RTC_DH] |= RTC_DH_CARRY;
+    days %= 512u;
+    rtc[RTC_DL] = (uint8_t)days;
+    rtc[RTC_DH] = (uint8_t)((rtc[RTC_DH] & 0xFE) | (days >> 8));
 }
 
 const gb_cart_ops gb_cart_ops_mbc3 = {

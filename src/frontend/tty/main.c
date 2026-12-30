@@ -10,8 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "core/gb.h"
+#include "frontend/tty/audio.h"
 #include "frontend/tty/input.h"
 #include "frontend/tty/render.h"
 #include "frontend/tty/term.h"
@@ -21,6 +23,14 @@
 /* Ignore a toggle key (pause, overlay...) repeated faster than this. */
 #define TOGGLE_DEBOUNCE_NS 250000000u
 #define MAX_FRAME_SKIP 4
+/* Battery saves are flushed at most this often while the game writes them. */
+#define SAVE_FLUSH_NS 2000000000u
+
+#define AUDIO_RATE 48000u
+/* Output latency we steer towards: enough to ride out a late frame. */
+#define AUDIO_TARGET_FRAMES (AUDIO_RATE * 60u / 1000u)
+/* Largest resampling correction, in 1/1000: 0.5% is about 9 cents of pitch. */
+#define AUDIO_MAX_ADJUST_PERMILLE 5
 
 typedef struct options {
     const char *rom_path;
@@ -29,6 +39,7 @@ typedef struct options {
     unsigned hold_ms;
     unsigned long frames; /* 0 = run until quit */
     bool unthrottled;
+    bool mute;
 } options;
 
 /* ---------------------------------------------------------------- files */
@@ -62,6 +73,48 @@ static bool write_file(const char *path, const uint8_t *data, size_t size)
         return false;
     ok = fwrite(data, 1, size, f) == size;
     return fclose(f) == 0 && ok;
+}
+
+/*
+ * Writes to a temporary file first and then swaps it in, so an interrupted
+ * write (crash, power loss) can never leave a truncated save behind.
+ */
+static bool write_file_atomic(const char *path, const uint8_t *data, size_t size)
+{
+    const size_t n = strlen(path);
+    char *tmp = malloc(n + 5);
+    bool ok = false;
+
+    if (!tmp)
+        return false;
+    memcpy(tmp, path, n);
+    memcpy(tmp + n, ".tmp", 5);
+    if (write_file(tmp, data, size)) {
+        remove(path); /* rename() does not replace an existing file on Windows */
+        ok = rename(tmp, path) == 0;
+    }
+    if (!ok)
+        remove(tmp);
+    free(tmp);
+    return ok;
+}
+
+/* Writes the battery save if there is one and it changed (or `force`). */
+static bool flush_save(gb_cart *cart, const char *path, bool force)
+{
+    const size_t size = gb_cart_save_size(cart);
+    uint8_t *buf;
+    bool ok;
+
+    if (size == 0 || !path || (!force && !cart->save_dirty))
+        return true;
+    buf = malloc(size);
+    if (!buf)
+        return false;
+    ok = gb_cart_save_export(cart, buf, size, (uint64_t)time(NULL)) == size &&
+         write_file_atomic(path, buf, size);
+    free(buf);
+    return ok;
 }
 
 /* "dir/game.gb" + ".sav" -> "dir/game.sav" (appends if there is no extension). */
@@ -134,10 +187,11 @@ static int usage(void)
             "  --hold-ms N      how long a key stays pressed on terminals that\n"
             "                   cannot report key releases (default 100)\n"
             "  --frames N       quit after N frames\n"
-            "  --unthrottled    do not sleep between frames\n"
+            "  --unthrottled    do not sleep between frames (implies --mute)\n"
+            "  --mute           start with sound off\n"
             "\n"
             "keys: arrows/WASD d-pad, X = A, Z = B, Enter = Start, Backspace = Select\n"
-            "      P pause, K save state, L load state, O debug overlay, Q quit\n");
+            "      P pause, M mute, K save state, L load state, O debug overlay, Q quit\n");
     return 3;
 }
 
@@ -168,6 +222,8 @@ static bool parse_options(int argc, char **argv, options *opt)
             opt->frames = strtoul(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--unthrottled") == 0) {
             opt->unthrottled = true;
+        } else if (strcmp(argv[i], "--mute") == 0) {
+            opt->mute = true;
         } else if (argv[i][0] == '-' || opt->rom_path) {
             return false;
         } else {
@@ -175,6 +231,45 @@ static bool parse_options(int argc, char **argv, options *opt)
         }
     }
     return opt->rom_path != NULL;
+}
+
+/* ---------------------------------------------------------------- audio */
+
+/*
+ * Sends this frame's samples to the sound card and keeps the two clocks
+ * together.
+ *
+ * The emulator is paced by the system clock, the sound card plays at its
+ * own crystal's idea of 48 kHz: they always drift apart, and a fixed rate
+ * would end in periodic underruns (clicks) or ever-growing latency. So the
+ * APU's output rate is nudged by a fraction of a percent, proportionally to
+ * how far the device queue is from the target ("dynamic rate control").
+ */
+static void pump_audio(gb *machine, bool audible)
+{
+    static int16_t pcm[GB_APU_BUFFER_FRAMES * 2];
+    static const int16_t silence[AUDIO_TARGET_FRAMES * 2];
+    const size_t n = gb_apu_read_samples(&machine->apu, pcm, GB_APU_BUFFER_FRAMES);
+    long queued, error;
+
+    if (!audible)
+        return; /* samples are discarded; the queue simply runs dry */
+
+    queued = (long)audio_queued_frames();
+    if (queued == 0)
+        /* Start, unpause or underrun: rebuild the cushion in one go. */
+        audio_write(silence, AUDIO_TARGET_FRAMES);
+    audio_write(pcm, n);
+
+    error = (long)AUDIO_TARGET_FRAMES - queued; /* > 0: queue too short, make more */
+    if (error > (long)AUDIO_TARGET_FRAMES)
+        error = (long)AUDIO_TARGET_FRAMES;
+    if (error < -(long)AUDIO_TARGET_FRAMES)
+        error = -(long)AUDIO_TARGET_FRAMES;
+    gb_apu_set_sample_rate(&machine->apu,
+                           (uint32_t)((long)AUDIO_RATE +
+                                      (long)AUDIO_RATE * AUDIO_MAX_ADJUST_PERMILLE * error /
+                                          (1000 * (long)AUDIO_TARGET_FRAMES)));
 }
 
 /* ----------------------------------------------------------------- main */
@@ -194,7 +289,9 @@ int main(int argc, char **argv)
     char message[96] = "";
     uint64_t message_until = 0;
     uint64_t next_frame, fps_window_start, target_cycles;
-    uint64_t last_pause = 0, last_overlay = 0, last_save = 0, last_load = 0;
+    uint64_t last_pause = 0, last_overlay = 0, last_save = 0, last_load = 0, last_flush = 0;
+    uint64_t last_mute = 0;
+    bool have_audio, muted;
     unsigned long frame = 0;
     unsigned fps_frames = 0, skipped = 0;
     double fps = 0.0, emu_ms = 0.0, draw_ms = 0.0;
@@ -220,11 +317,11 @@ int main(int argc, char **argv)
     /* Battery-backed cartridge RAM lives next to the ROM as <name>.sav. */
     sav_path = sibling_path(opt.rom_path, ".sav");
     state_path = sibling_path(opt.rom_path, ".state");
-    if (cart.has_battery && cart.ram && sav_path) {
+    if (gb_cart_save_size(&cart) && sav_path) {
         size_t sav_size = 0;
         uint8_t *sav = read_file(sav_path, &sav_size);
         if (sav) {
-            memcpy(cart.ram, sav, sav_size < cart.ram_size ? sav_size : cart.ram_size);
+            gb_cart_save_import(&cart, sav, sav_size, (uint64_t)time(NULL));
             free(sav);
         }
     }
@@ -232,6 +329,12 @@ int main(int argc, char **argv)
     gb_init(&g, &cart);
     state_size = gb_state_size(&g);
     state = malloc(state_size);
+
+    /* No point in sound when running flat out: it would be noise at 20x speed. */
+    muted = opt.mute;
+    have_audio = !opt.unthrottled && audio_init(AUDIO_RATE);
+    if (have_audio)
+        gb_apu_set_sample_rate(&g.apu, AUDIO_RATE);
 
     interactive = term_init();
     atexit(term_shutdown);
@@ -264,6 +367,11 @@ int main(int argc, char **argv)
                 quit = true;
             } else if (key == 'p' && toggle_fired(&last_pause, action, now)) {
                 paused = !paused;
+            } else if (key == 'm' && toggle_fired(&last_mute, action, now)) {
+                muted = !muted;
+                snprintf(message, sizeof message, "%s",
+                         !have_audio ? "no audio device" : muted ? "sound off" : "sound on");
+                message_until = now + 2000000000u;
             } else if (key == 'o' && toggle_fired(&last_overlay, action, now)) {
                 overlay = !overlay;
                 render_invalidate(&r);
@@ -279,6 +387,8 @@ int main(int argc, char **argv)
                 uint8_t *file = state_path ? read_file(state_path, &len) : NULL;
                 if (file && gb_state_load(&g, file, len)) {
                     target_cycles = g.cycles;
+                    /* The snapshot carries the rate it was taken with. */
+                    gb_apu_set_sample_rate(&g.apu, have_audio ? AUDIO_RATE : 0);
                     snprintf(message, sizeof message, "state loaded");
                 } else {
                     snprintf(message, sizeof message, "no compatible state to load");
@@ -297,6 +407,8 @@ int main(int argc, char **argv)
             if (g.cycles < target_cycles)
                 gb_run(&g, target_cycles - g.cycles);
         }
+        if (have_audio)
+            pump_audio(&g, !paused && !muted);
         t1 = term_now_ns();
         emu_ms = (double)(t1 - t0) / 1e6;
 
@@ -330,8 +442,10 @@ int main(int argc, char **argv)
                 snprintf(l3, sizeof l3, " DIV:%02X TIMA:%02X TAC:%02X PAD:%02X %s ",
                          gb_bus_read(&g, 0xFF04), g.timer.tima, g.timer.tac, g.buttons,
                          cart.ops->name);
-                snprintf(l4, sizeof l4, " %5.1f fps emu %.2fms draw %.2fms out %uB ", fps, emu_ms,
-                         draw_ms, (unsigned)out_bytes);
+                snprintf(l4, sizeof l4, " %5.1f fps emu %.2fms draw %.2fms out %uB snd %ums@%u ",
+                         fps, emu_ms, draw_ms, (unsigned)out_bytes,
+                         (unsigned)(audio_queued_frames() * 1000u / AUDIO_RATE),
+                         (unsigned)g.apu.sample_rate);
                 lines[0] = l0; lines[1] = l1; lines[2] = l2; lines[3] = l3; lines[4] = l4;
                 render_overlay(&r, lines, 5);
             }
@@ -351,6 +465,19 @@ int main(int argc, char **argv)
             skipped++;
         }
 
+        /*
+         * Battery save: written shortly after the game changes it instead of
+         * only at exit, so a crash or a closed window costs seconds, not the
+         * whole session. A failure is shown and retried on the next change.
+         */
+        if (cart.save_dirty && t1 - last_flush > SAVE_FLUSH_NS) {
+            last_flush = t1;
+            if (!flush_save(&cart, sav_path, false)) {
+                snprintf(message, sizeof message, "cannot write save file");
+                message_until = t1 + 2000000000u;
+            }
+        }
+
         /* --- pace --- */
         frame++;
         fps_frames++;
@@ -368,7 +495,9 @@ int main(int argc, char **argv)
     }
 
     term_shutdown();
-    if (cart.has_battery && cart.ram && sav_path && !write_file(sav_path, cart.ram, cart.ram_size))
+    audio_shutdown();
+    /* Always on exit: for RTC cartridges this also stamps the current time. */
+    if (!flush_save(&cart, sav_path, true))
         fprintf(stderr, "dmg-tty: cannot write '%s'\n", sav_path);
 
     render_free(&r);

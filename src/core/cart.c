@@ -29,8 +29,10 @@ static uint8_t rom_read_ram(const gb_cart *c, uint16_t addr)
 
 static void rom_write_ram(gb_cart *c, uint16_t addr, uint8_t value)
 {
-    if (c->ram)
+    if (c->ram) {
         c->ram[(addr - 0xA000u) % c->ram_size] = value;
+        c->save_dirty = true;
+    }
 }
 
 const gb_cart_ops gb_cart_ops_rom = {
@@ -133,6 +135,88 @@ void gb_cart_free(gb_cart *c)
     free(c->rom);
     free(c->ram);
     memset(c, 0, sizeof *c);
+}
+
+/* ---------------------------------------------------------- battery save */
+
+#define RTC_BLOCK_SIZE 48u
+
+void gb_cart_mbc3_advance(gb_cart *c, uint64_t seconds); /* mbc3.c */
+
+static bool cart_has_rtc(const gb_cart *c)
+{
+    return c->ops == &gb_cart_ops_mbc3 && c->m.mbc3.has_rtc;
+}
+
+static void put_le(uint8_t *p, uint64_t v, unsigned bytes)
+{
+    unsigned i;
+    for (i = 0; i < bytes; i++)
+        p[i] = (uint8_t)(v >> (8 * i));
+}
+
+static uint64_t get_le(const uint8_t *p, unsigned bytes)
+{
+    uint64_t v = 0;
+    unsigned i;
+    for (i = 0; i < bytes; i++)
+        v |= (uint64_t)p[i] << (8 * i);
+    return v;
+}
+
+size_t gb_cart_save_size(const gb_cart *c)
+{
+    if (!c->has_battery)
+        return 0;
+    return c->ram_size + (cart_has_rtc(c) ? RTC_BLOCK_SIZE : 0);
+}
+
+size_t gb_cart_save_export(gb_cart *c, uint8_t *buf, size_t cap, uint64_t unix_time)
+{
+    const size_t size = gb_cart_save_size(c);
+
+    if (size == 0 || cap < size)
+        return 0;
+    if (c->ram_size)
+        memcpy(buf, c->ram, c->ram_size);
+    if (cart_has_rtc(c)) {
+        uint8_t *p = buf + c->ram_size;
+        unsigned i;
+        for (i = 0; i < 5; i++) {
+            put_le(p + 4 * i, c->m.mbc3.rtc[i], 4);
+            put_le(p + 20 + 4 * i, c->m.mbc3.latched[i], 4);
+        }
+        put_le(p + 40, unix_time, 8);
+    }
+    c->save_dirty = false;
+    return size;
+}
+
+bool gb_cart_save_import(gb_cart *c, const uint8_t *buf, size_t len, uint64_t unix_time)
+{
+    if (!c->has_battery)
+        return false;
+    /* Lenient on size: a short file fills what it can, extra bytes are ignored. */
+    if (c->ram_size)
+        memcpy(c->ram, buf, len < c->ram_size ? len : c->ram_size);
+
+    /* The clock block is optional; some emulators write a 32-bit timestamp. */
+    if (cart_has_rtc(c) && len >= c->ram_size + RTC_BLOCK_SIZE - 4) {
+        const uint8_t *p = buf + c->ram_size;
+        const bool wide = len >= c->ram_size + RTC_BLOCK_SIZE;
+        const uint64_t saved_at = get_le(p + 40, wide ? 8 : 4);
+        unsigned i;
+
+        for (i = 0; i < 5; i++) {
+            c->m.mbc3.rtc[i] = (uint8_t)get_le(p + 4 * i, 4);
+            c->m.mbc3.latched[i] = (uint8_t)get_le(p + 20 + 4 * i, 4);
+        }
+        c->m.mbc3.subsecond = 0;
+        if (unix_time > saved_at)
+            gb_cart_mbc3_advance(c, unix_time - saved_at);
+    }
+    c->save_dirty = false;
+    return true;
 }
 
 const char *gb_cart_strerror(gb_cart_status status)

@@ -16,6 +16,7 @@ endif()
 
 # --- Emulation core: pure C, no OS / terminal dependencies -----------------
 add_library(dmgcore STATIC
+    src/core/apu.c
     src/core/bus.c
     src/core/cart.c
     src/core/gb.c
@@ -28,6 +29,9 @@ add_library(dmgcore STATIC
     src/core/state.c
     src/core/timer.c)
 target_include_directories(dmgcore PUBLIC src)
+if(UNIX)
+    target_link_libraries(dmgcore PUBLIC m)
+endif()
 
 # --- Frontends -------------------------------------------------------------
 add_executable(dmg-headless src/frontend/headless/main.c)
@@ -39,9 +43,14 @@ add_library(dmgtty STATIC
     src/frontend/tty/render.c)
 target_include_directories(dmgtty PUBLIC src)
 if(WIN32)
-    target_sources(dmgtty PRIVATE src/frontend/tty/term_win32.c)
+    target_sources(dmgtty PRIVATE
+        src/frontend/tty/term_win32.c
+        src/frontend/tty/audio_win32.c)
+    target_link_libraries(dmgtty PUBLIC winmm)
 else()
-    target_sources(dmgtty PRIVATE src/frontend/tty/term_posix.c)
+    target_sources(dmgtty PRIVATE
+        src/frontend/tty/term_posix.c
+        src/frontend/tty/audio_null.c)
 endif()
 
 add_executable(dmg-tty src/frontend/tty/main.c)
@@ -50,7 +59,7 @@ target_link_libraries(dmg-tty PRIVATE dmgcore dmgtty)
 # --- Tests -----------------------------------------------------------------
 enable_testing()
 
-foreach(name test_sm83 test_system test_video test_tty)
+foreach(name test_sm83 test_system test_video test_apu test_tty)
     add_executable(${name} tests/unit/${name}.c)
     target_link_libraries(${name} PRIVATE dmgcore dmgtty)
     add_test(NAME unit.${name} COMMAND ${name})
@@ -79,7 +88,19 @@ set(DMG_TEST_ROMS
     "mem_timing/individual/03-modify_timing.gb"
     "mem_timing/mem_timing.gb"
     "mem_timing-2/mem_timing.gb"
-    "halt_bug.gb")
+    "halt_bug.gb"
+    "dmg_sound/rom_singles/01-registers.gb"
+    "dmg_sound/rom_singles/02-len ctr.gb"
+    "dmg_sound/rom_singles/03-trigger.gb"
+    "dmg_sound/rom_singles/04-sweep.gb"
+    "dmg_sound/rom_singles/05-sweep details.gb"
+    "dmg_sound/rom_singles/06-overflow on trigger.gb"
+    "dmg_sound/rom_singles/07-len sweep period sync.gb"
+    "dmg_sound/rom_singles/08-len ctr during power.gb"
+    "dmg_sound/rom_singles/09-wave read while on.gb"
+    "dmg_sound/rom_singles/10-wave trigger while on.gb"
+    "dmg_sound/rom_singles/11-regs after power.gb"
+    "dmg_sound/rom_singles/12-wave write while on.gb")
 
 foreach(rom IN LISTS DMG_TEST_ROMS)
     if(EXISTS "${DMG_TEST_ROM_DIR}/${rom}")

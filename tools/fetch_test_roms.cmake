@@ -27,7 +27,19 @@ set(ROMS
     "mem_timing/individual/02-write_timing.gb"
     "mem_timing/individual/03-modify_timing.gb"
     "mem_timing-2/mem_timing.gb"
-    "halt_bug.gb")
+    "halt_bug.gb"
+    "dmg_sound/rom_singles/01-registers.gb"
+    "dmg_sound/rom_singles/02-len ctr.gb"
+    "dmg_sound/rom_singles/03-trigger.gb"
+    "dmg_sound/rom_singles/04-sweep.gb"
+    "dmg_sound/rom_singles/05-sweep details.gb"
+    "dmg_sound/rom_singles/06-overflow on trigger.gb"
+    "dmg_sound/rom_singles/07-len sweep period sync.gb"
+    "dmg_sound/rom_singles/08-len ctr during power.gb"
+    "dmg_sound/rom_singles/09-wave read while on.gb"
+    "dmg_sound/rom_singles/10-wave trigger while on.gb"
+    "dmg_sound/rom_singles/11-regs after power.gb"
+    "dmg_sound/rom_singles/12-wave write while on.gb")
 
 # Prefer the system curl: it uses the OS certificate store, while the libcurl
 # bundled with some CMake builds ships without a CA bundle and fails TLS

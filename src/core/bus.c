@@ -23,17 +23,6 @@
 uint8_t gb_joyp_read(const gb *g);
 void gb_joyp_update(gb *g, uint8_t select, uint8_t buttons);
 
-/*
- * Bits of the sound registers that always read as 1 (write-only or unused).
- * There is no APU yet, but games and test ROMs do read these back.
- */
-static const uint8_t apu_read_mask[0x30] = {
-    0x80, 0x3F, 0x00, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF, /* FF10-FF1B */
-    0x9F, 0xFF, 0xBF, 0xFF, 0xFF, 0x00, 0x00, 0xBF, 0x00, 0x00, 0x70,       /* FF1C-FF26 */
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,                   /* FF27-FF2F */
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0                          /* wave RAM */
-};
-
 static uint8_t io_read(const gb *g, uint16_t addr)
 {
     switch (addr) {
@@ -50,8 +39,8 @@ static uint8_t io_read(const gb *g, uint16_t addr)
     default:
         break;
     }
-    if (addr >= 0xFF10 && addr <= 0xFF3F) /* APU: storage only, no sound yet */
-        return (uint8_t)(g->io[addr - 0xFF00] | apu_read_mask[addr - 0xFF10]);
+    if (addr >= 0xFF10 && addr <= 0xFF3F)
+        return gb_apu_read(&g->apu, addr);
     if (addr >= 0xFF40 && addr <= 0xFF4B)
         return gb_ppu_read(&g->ppu, addr);
     return 0xFF; /* unmapped */
@@ -80,7 +69,7 @@ static void io_write(gb *g, uint16_t addr, uint8_t value)
         break;
     }
     if (addr >= 0xFF10 && addr <= 0xFF3F)
-        g->io[addr - 0xFF00] = value;
+        gb_apu_write(&g->apu, addr, value);
     else if (addr >= 0xFF40 && addr <= 0xFF4B)
         gb_ppu_write(&g->ppu, addr, value);
 }

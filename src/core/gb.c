@@ -46,6 +46,7 @@ static void gb_tick(gb *g)
     g->iflag |= gb_timer_tick(&g->timer);
     g->iflag |= gb_serial_tick(&g->serial, 4);
     g->iflag |= gb_ppu_tick(&g->ppu, 4);
+    gb_apu_tick(&g->apu);
     dma_tick(g);
     if (g->cart->ops->tick)
         g->cart->ops->tick(g->cart, 4);
@@ -93,12 +94,6 @@ static void cpu_stop(void *ctx)
     gb_timer_write(&g->timer, 0xFF04, 0);
 }
 
-/* Sound registers NR10-NR52 (0xFF10-0xFF26) as the boot ROM leaves them. */
-static const uint8_t apu_boot[0x17] = {
-    0x80, 0xBF, 0xF3, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, 0xFF, 0xBF, 0x7F, 0xFF,
-    0x9F, 0xFF, 0xBF, 0xFF, 0xFF, 0x00, 0x00, 0xBF, 0x77, 0xF3, 0xF1
-};
-
 void gb_init(gb *g, gb_cart *cart)
 {
     memset(g, 0, sizeof *g); /* also detaches any serial sink */
@@ -116,12 +111,12 @@ void gb_init(gb *g, gb_cart *cart)
     gb_timer_reset(&g->timer);
     gb_serial_reset(&g->serial);
     gb_ppu_reset(&g->ppu);
+    gb_apu_reset(&g->apu); /* sample rate is 0 (silent) until a frontend sets it */
 
     g->iflag = IRQ_VBLANK; /* left pending by the boot ROM */
     g->ie = 0x00;
     g->joyp = 0x00; /* both button groups selected: reads 0xCF */
     g->dma = 0xFF;
-    memcpy(&g->io[0x10], apu_boot, sizeof apu_boot);
 }
 
 void gb_step(gb *g)

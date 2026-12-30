@@ -115,6 +115,47 @@ static bool dump_frame(const gb *g, const char *path)
     return fclose(f) == 0;
 }
 
+/* ----------------------------------------------------------- WAV output */
+
+#define WAV_RATE 48000u
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+/* 44-byte canonical header for 16-bit stereo PCM; rewritten once sizes are known. */
+static void wav_write_header(FILE *f, uint32_t frames)
+{
+    uint8_t h[44] = "RIFF....WAVEfmt ";
+
+    put_u32(h + 4, 36 + frames * 4);
+    put_u32(h + 16, 16);          /* fmt chunk size */
+    h[20] = 1; h[21] = 0;         /* PCM */
+    h[22] = 2; h[23] = 0;         /* channels */
+    put_u32(h + 24, WAV_RATE);
+    put_u32(h + 28, WAV_RATE * 4); /* bytes per second */
+    h[32] = 4; h[33] = 0;         /* block align */
+    h[34] = 16; h[35] = 0;        /* bits per sample */
+    memcpy(h + 36, "data", 4);
+    put_u32(h + 40, frames * 4);
+    fseek(f, 0, SEEK_SET);
+    fwrite(h, 1, sizeof h, f);
+}
+
+static uint32_t wav_drain(FILE *f, gb *g)
+{
+    static int16_t pcm[GB_APU_BUFFER_FRAMES * 2];
+    const size_t n = gb_apu_read_samples(&g->apu, pcm, GB_APU_BUFFER_FRAMES);
+    size_t i;
+
+    for (i = 0; i < n * 2; i++) { /* explicit little-endian, whatever the host */
+        fputc(pcm[i] & 0xFF, f);
+        fputc((pcm[i] >> 8) & 0xFF, f);
+    }
+    return (uint32_t)n;
+}
+
 /* FNV-1a of the 160x144 shade buffer: a compact "expected picture". */
 static uint32_t frame_hash(const gb *g)
 {
@@ -166,6 +207,7 @@ static int usage(void)
             "  --trace           print one CPU state line per instruction to stdout\n"
             "  --quiet           do not echo serial output\n"
             "  --dump-frame F    write the final LCD contents to F as a PGM image\n"
+            "  --dump-audio F    record the sound output to F as a 48 kHz WAV file\n"
             "  --expect-frame H  verdict = final LCD hash equals H (hex, see output)\n");
     return 3;
 }
@@ -176,7 +218,9 @@ int main(int argc, char **argv)
     static runner r;
     gb_cart cart;
     gb_cart_status status;
-    const char *rom_path = NULL, *dump_path = NULL;
+    const char *rom_path = NULL, *dump_path = NULL, *wav_path = NULL;
+    FILE *wav = NULL;
+    uint32_t wav_frames = 0;
     unsigned max_seconds = 120;
     bool trace = false, quiet = false, done = false, have_expect = false;
     uint32_t expect_hash = 0;
@@ -190,6 +234,8 @@ int main(int argc, char **argv)
             max_seconds = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc)
             dump_path = argv[++i];
+        else if (strcmp(argv[i], "--dump-audio") == 0 && i + 1 < argc)
+            wav_path = argv[++i];
         else if (strcmp(argv[i], "--expect-frame") == 0 && i + 1 < argc) {
             expect_hash = (uint32_t)strtoul(argv[++i], NULL, 16);
             have_expect = true;
@@ -221,6 +267,12 @@ int main(int argc, char **argv)
     r.verdict = VERDICT_NONE;
     r.echo = !quiet && !trace; /* stdout carries either the trace or the serial text */
     gb_set_serial_sink(&g, on_serial, &r);
+    if (wav_path && (wav = fopen(wav_path, "wb")) != NULL) {
+        wav_write_header(wav, 0);
+        gb_apu_set_sample_rate(&g.apu, WAV_RATE);
+    } else if (wav_path) {
+        fprintf(stderr, "dmg-headless: cannot write '%s'\n", wav_path);
+    }
 
     limit = (uint64_t)max_seconds * GB_CLOCK_HZ;
     while (g.cycles < limit && !g.cpu.locked && !done) {
@@ -231,6 +283,8 @@ int main(int argc, char **argv)
             done = poll_mooneye(&g, &r);
             gb_step(&g);
         }
+        if (wav)
+            wav_frames += wav_drain(wav, &g);
         if (done || poll_memory_protocol(&g, &r))
             break;
         if (r.verdict != VERDICT_NONE) {
@@ -255,6 +309,10 @@ int main(int argc, char **argv)
                                         : "NO VERDICT (timeout)",
             (double)g.cycles / GB_CLOCK_HZ, cart.ops->name, (unsigned)frame_hash(&g));
 
+    if (wav) {
+        wav_write_header(wav, wav_frames);
+        fclose(wav);
+    }
     if (dump_path && !dump_frame(&g, dump_path))
         fprintf(stderr, "dmg-headless: cannot write '%s'\n", dump_path);
 

@@ -17,6 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/apu.h"
 #include "core/cart.h"
 #include "core/ppu.h"
 #include "core/serial.h"
@@ -44,10 +45,10 @@ typedef struct gb {
     gb_timer timer;
     gb_serial serial;
     gb_ppu ppu;
+    gb_apu apu;
 
     uint8_t wram[0x2000];
     uint8_t hram[0x7F];
-    uint8_t io[0x80]; /* raw storage for registers with no model yet (APU) */
 
     uint8_t ie;    /* 0xFFFF */
     uint8_t iflag; /* 0xFF0F */

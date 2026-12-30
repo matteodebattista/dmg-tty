@@ -338,6 +338,68 @@ static void test_mbc5(void)
     gb_cart_free(&cart);
 }
 
+static void test_battery_save(void)
+{
+    uint8_t buf[0x8000 + 48];
+    size_t size;
+
+    /* No battery: nothing to save, RAM writes do not mark anything. */
+    boot(0x02, 1, 2);
+    CHECK_EQ(gb_cart_save_size(&cart), 0);
+    gb_cart_free(&cart);
+
+    boot(0x1B, 1, 3); /* MBC5 + RAM + battery */
+    CHECK(!cart.save_dirty);
+    gb_bus_write(&g, 0xA000, 0x11); /* RAM disabled: dropped, still clean */
+    CHECK(!cart.save_dirty);
+    gb_bus_write(&g, 0x0000, 0x0A);
+    gb_bus_write(&g, 0xA000, 0x11);
+    CHECK(cart.save_dirty);
+    size = gb_cart_save_size(&cart);
+    CHECK_EQ(size, 0x8000);
+    CHECK_EQ(gb_cart_save_export(&cart, buf, size - 1, 0), 0);
+    CHECK_EQ(gb_cart_save_export(&cart, buf, sizeof buf, 0), size);
+    CHECK(!cart.save_dirty);
+    CHECK_EQ(buf[0], 0x11);
+    gb_cart_free(&cart);
+
+    /* MBC3 + RTC: clock block appended, catches up with wall-clock time. */
+    boot(0x10, 1, 2);
+    gb_bus_write(&g, 0x0000, 0x0A);
+    gb_bus_write(&g, 0xA123, 0x77);
+    gb_bus_write(&g, 0x4000, 0x08);
+    gb_bus_write(&g, 0xA000, 50); /* 00:00:50, day 0 */
+    size = gb_cart_save_size(&cart);
+    CHECK_EQ(size, 0x2000 + 48);
+    CHECK_EQ(gb_cart_save_export(&cart, buf, sizeof buf, 1000000), size);
+    CHECK_EQ(buf[0x2000], 50);
+    CHECK_EQ(buf[0x2000 + 40], 0x40); /* 1000000 = 0x0F4240, little-endian */
+    gb_cart_free(&cart);
+
+    boot(0x10, 1, 2);
+    /* Reloaded 1 day, 1 hour, 1 minute and 15 seconds later. */
+    CHECK(gb_cart_save_import(&cart, buf, size, 1000000 + 86400 + 3600 + 60 + 15));
+    CHECK(!cart.save_dirty);
+    CHECK_EQ(cart.ram[0x123], 0x77);
+    CHECK_EQ(cart.m.mbc3.rtc[0], 5);
+    CHECK_EQ(cart.m.mbc3.rtc[1], 2);
+    CHECK_EQ(cart.m.mbc3.rtc[2], 1);
+    CHECK_EQ(cart.m.mbc3.rtc[3], 1);
+
+    /* A host clock that went backwards must not rewind or corrupt the RTC. */
+    CHECK(gb_cart_save_import(&cart, buf, size, 5));
+    CHECK_EQ(cart.m.mbc3.rtc[0], 50);
+    /* 600 days later: day counter wraps at 512 and sets the carry bit. */
+    CHECK(gb_cart_save_import(&cart, buf, size, 1000000 + 600ull * 86400));
+    CHECK_EQ(cart.m.mbc3.rtc[3], 600 - 512);
+    CHECK_EQ(cart.m.mbc3.rtc[4] & 0x81, 0x80);
+    /* RAM-only file from another emulator: accepted, clock left alone. */
+    cart.m.mbc3.rtc[0] = 7;
+    CHECK(gb_cart_save_import(&cart, buf, 0x2000, 99));
+    CHECK_EQ(cart.m.mbc3.rtc[0], 7);
+    gb_cart_free(&cart);
+}
+
 static uint32_t machine_hash(void)
 {
     uint32_t h = 2166136261u;
@@ -390,6 +452,7 @@ static void test_save_state(void)
     CHECK(g.cart == &cart);
     CHECK(g.cpu.bus.ctx == &g);
     CHECK(g.serial.sink == sink);
+    CHECK(cart.save_dirty);
     run_frames(5);
     CHECK_EQ(machine_hash(), expected);
 
@@ -412,6 +475,7 @@ int main(void)
     RUN(test_oam_dma);
     RUN(test_mbc3);
     RUN(test_mbc5);
+    RUN(test_battery_save);
     RUN(test_save_state);
     return TEST_SUMMARY();
 }

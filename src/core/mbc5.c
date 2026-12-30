@@ -51,8 +51,10 @@ static uint8_t mbc5_read_ram(const gb_cart *c, uint16_t addr)
 
 static void mbc5_write_ram(gb_cart *c, uint16_t addr, uint8_t value)
 {
-    if (c->ram && c->m.mbc5.ram_enable)
+    if (c->ram && c->m.mbc5.ram_enable) {
         c->ram[mbc5_ram_offset(c, addr)] = value;
+        c->save_dirty = true;
+    }
 }
 
 const gb_cart_ops gb_cart_ops_mbc5 = {

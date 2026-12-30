@@ -3,9 +3,9 @@
 A Nintendo Game Boy (DMG-01) emulator that runs in the terminal. Written in C11,
 no dependencies.
 
-Status: CPU, timer, serial, PPU, joypad, OAM DMA, ROM-only/MBC1/MBC3/MBC5
-cartridges, battery saves, save states. No sound (the sound registers are
-storage only).
+Status: CPU, timer, serial, PPU, APU (sound), joypad, OAM DMA,
+ROM-only/MBC1/MBC3/MBC5 cartridges, battery saves with real-time clock, save
+states. Sound output is implemented on Windows only for now.
 
 ## Layout
 
@@ -17,6 +17,7 @@ src/core/               emulation core: pure C, no OS or terminal dependencies
   timer.[ch]            DIV/TIMA/TMA/TAC (falling-edge model)
   serial.[ch]           SB/SC with an output hook for test ROMs
   ppu.[ch]              modes, STAT/VBlank interrupts, scanline renderer
+  apu.[ch]              four sound channels, frame sequencer, resampler
   cart.[ch], mbc*.c     cartridge loading and mappers
   state.c               save states
 src/frontend/headless/  dmg-headless: test runner (serial log, pass/fail exit code)
@@ -26,6 +27,9 @@ src/frontend/tty/       dmg-tty: the playable terminal frontend
   term.h                platform interface: raw input, size, clock
   term_win32.c          Windows console backend
   term_posix.c          termios backend
+  audio.h               sound device interface
+  audio_win32.c         waveOut backend
+  audio_null.c          silent fallback (other platforms)
 tests/unit/             dependency-free unit tests
 tests/roms/             third-party test ROMs (git-ignored, see below)
 tools/                  helper scripts
@@ -65,14 +69,19 @@ terminal): with redirected stdin there is no keyboard.
 | X / Z | A / B |
 | Enter / Backspace | Start / Select |
 | P | Pause |
+| M | Mute / unmute |
 | K / L | Save / load state (`<rom>.state`) |
 | O | Debug overlay (registers, timings) |
 | Q, Ctrl+C | Quit |
 
 Options: `--color auto|truecolor|256|16`, `--hold-ms N`, `--frames N`,
-`--unthrottled`.
+`--unthrottled`, `--mute`.
 
-Battery-backed cartridge RAM is loaded from and written to `<rom>.sav` on exit.
+Battery-backed cartridge RAM lives in `<rom>.sav`. It is written a couple of
+seconds after the game changes it and again on exit, always through a
+temporary file, so a crash cannot truncate it. On MBC3 cartridges the file also
+carries the real-time clock (same 48-byte trailer as VBA/BGB/mGBA), and the
+clock catches up with the time the emulator was closed.
 
 Key releases: the Windows console reports real key-up events, so buttons behave
 like a gamepad. Byte-stream terminals do not, so there a key stays pressed for
@@ -85,13 +94,15 @@ terminal's key repeat.
 build/dmg-headless tests/roms/cpu_instrs/cpu_instrs.gb
 build/dmg-headless --trace rom.gb > trace.log    # one CPU state line per instruction
 build/dmg-headless --dump-frame out.pgm rom.gb   # final LCD picture
+build/dmg-headless --dump-audio out.wav rom.gb   # sound output, 48 kHz WAV
 ```
 
 Exit code: `0` pass, `1` fail, `2` no verdict (timeout or CPU locked), `3` usage/load error.
 
 ## Accuracy
 
-- Blargg: `cpu_instrs`, `instr_timing`, `mem_timing`, `mem_timing-2`, `halt_bug` pass.
+- Blargg: `cpu_instrs`, `instr_timing`, `mem_timing`, `mem_timing-2`, `halt_bug`
+  and all 12 `dmg_sound` ROMs pass.
 - dmg-acid2: pixel-exact against the reference image.
 - Mooneye: the ROMs in `tests/mooneye_passing.txt` pass. Known failures on DMG:
   `ppu/hblank_ly_scx_timing-GS`, `ppu/intr_2_mode0_timing_sprites` (mode 3 has a

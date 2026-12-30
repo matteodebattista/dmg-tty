@@ -90,5 +90,6 @@ bool gb_state_load(gb *g, const uint8_t *buf, size_t len)
     p += sizeof cart->m;
     if (cart->ram_size)
         memcpy(cart->ram, p, cart->ram_size);
+    cart->save_dirty = true; /* the battery save on disk is now stale */
     return true;
 }

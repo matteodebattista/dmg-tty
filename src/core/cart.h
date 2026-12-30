@@ -37,6 +37,7 @@ struct gb_cart {
     uint8_t type;       /* header byte 0x147 */
     bool has_battery;
     bool header_checksum_ok;
+    bool save_dirty;    /* battery-backed data changed since the last export */
 
     union {
         struct {
@@ -75,6 +76,20 @@ typedef enum gb_cart_status {
 gb_cart_status gb_cart_init(gb_cart *c, const uint8_t *data, size_t size);
 void gb_cart_free(gb_cart *c);
 const char *gb_cart_strerror(gb_cart_status status);
+
+/*
+ * Battery save data ("<rom>.sav"): the cartridge RAM, followed on MBC3+RTC
+ * cartridges by the 48-byte clock block used by VBA/BGB/mGBA-style saves
+ * (5 live + 5 latched registers as 32-bit little-endian words, then a
+ * 64-bit Unix timestamp), so files are interchangeable with those emulators.
+ *
+ * `unix_time` is the current wall-clock time, supplied by the caller: the
+ * core never reads the host clock. On import, the RTC is advanced by the
+ * time elapsed since the save was written.
+ */
+size_t gb_cart_save_size(const gb_cart *c); /* 0 when there is nothing to save */
+size_t gb_cart_save_export(gb_cart *c, uint8_t *buf, size_t cap, uint64_t unix_time);
+bool gb_cart_save_import(gb_cart *c, const uint8_t *buf, size_t len, uint64_t unix_time);
 
 /* Mapper implementations. */
 extern const gb_cart_ops gb_cart_ops_rom;
