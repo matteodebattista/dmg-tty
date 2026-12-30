@@ -27,8 +27,12 @@
 #define SAVE_FLUSH_NS 2000000000u
 
 #define AUDIO_RATE 48000u
-/* Output latency we steer towards: enough to ride out a late frame. */
-#define AUDIO_TARGET_FRAMES (AUDIO_RATE * 60u / 1000u)
+/*
+ * Output latency we steer towards. It has to cover the longest stall of the
+ * main loop: console writes and the scheduler occasionally cost 40 ms or
+ * more (see --stats), so 60 ms proved too tight.
+ */
+#define AUDIO_TARGET_FRAMES (AUDIO_RATE * 80u / 1000u)
 /* Largest resampling correction, in 1/1000: 0.5% is about 9 cents of pitch. */
 #define AUDIO_MAX_ADJUST_PERMILLE 5
 
@@ -40,6 +44,7 @@ typedef struct options {
     unsigned long frames; /* 0 = run until quit */
     bool unthrottled;
     bool mute;
+    bool stats;
     int palette;
     unsigned turbo; /* emulated frames per displayed frame while fast-forwarding */
     input_keymap keymap;
@@ -179,6 +184,7 @@ static int usage(void)
             "  --frames N       quit after N frames\n"
             "  --unthrottled    do not sleep between frames (implies --mute)\n"
             "  --mute           start with sound off\n"
+            "  --stats          print timing and audio statistics on exit\n"
             "  --palette NAME   green (default), gray, dmg or pocket\n"
             "  --turbo N        fast-forward speed, 2-16 (default 4)\n"
             "  --bind BTN=KEY   remap a button; repeatable. BTN: up down left right\n"
@@ -222,6 +228,8 @@ static bool parse_options(int argc, char **argv, options *opt)
             opt->unthrottled = true;
         } else if (strcmp(argv[i], "--mute") == 0) {
             opt->mute = true;
+        } else if (strcmp(argv[i], "--stats") == 0) {
+            opt->stats = true;
         } else if (strcmp(argv[i], "--palette") == 0 && i + 1 < argc) {
             opt->palette = render_palette_by_name(argv[++i]);
             if (opt->palette < 0)
@@ -256,20 +264,34 @@ static bool parse_options(int argc, char **argv, options *opt)
  * APU's output rate is nudged by a fraction of a percent, proportionally to
  * how far the device queue is from the target ("dynamic rate control").
  */
+static unsigned audio_underruns; /* times the device ran dry while playing */
+
 static void pump_audio(gb *machine, bool audible)
 {
     static int16_t pcm[GB_APU_BUFFER_FRAMES * 2];
     static const int16_t silence[AUDIO_TARGET_FRAMES * 2];
+    static bool was_audible;
     const size_t n = gb_apu_read_samples(&machine->apu, pcm, GB_APU_BUFFER_FRAMES);
     long queued, error;
 
-    if (!audible)
+    if (!audible) {
+        was_audible = false;
         return; /* samples are discarded; the queue simply runs dry */
+    }
 
     queued = (long)audio_queued_frames();
-    if (queued == 0)
-        /* Start, unpause or underrun: rebuild the cushion in one go. */
+    if (queued == 0) {
+        /*
+         * The device is starved. Expected at start and after a pause; while
+         * playing it is an underrun (an audible gap) and gets counted.
+         * Either way rebuild the whole cushion at once: the rate control
+         * below only corrects drift, it would need many seconds to refill.
+         */
+        if (was_audible)
+            audio_underruns++;
         audio_write(silence, AUDIO_TARGET_FRAMES);
+    }
+    was_audible = true;
     audio_write(pcm, n);
 
     error = (long)AUDIO_TARGET_FRAMES - queued; /* > 0: queue too short, make more */
@@ -300,6 +322,8 @@ int main(int argc, char **argv)
     char state_ext[] = ".state0"; /* last character is the slot digit */
     uint64_t last_turbo = 0, last_palette = 0;
     bool turbo = false;
+    uint64_t loop_start, worst_loop_ns = 0;
+    unsigned long late_loops = 0;
     char message[96] = "";
     uint64_t message_until = 0;
     uint64_t next_frame, fps_window_start, target_cycles;
@@ -367,7 +391,7 @@ int main(int argc, char **argv)
 
     while (!quit && (opt.frames == 0 || frame < opt.frames)) {
         term_event events[64];
-        uint64_t now = term_now_ns(), t0, t1;
+        uint64_t now = loop_start = term_now_ns(), t0, t1;
         int n = term_poll(events, 64), i, new_cols, new_rows;
         bool draw;
 
@@ -478,10 +502,11 @@ int main(int argc, char **argv)
                 snprintf(l3, sizeof l3, " DIV:%02X TIMA:%02X TAC:%02X PAD:%02X %s ",
                          gb_bus_read(&g, 0xFF04), g.timer.tima, g.timer.tac, g.buttons,
                          cart.ops->name);
-                snprintf(l4, sizeof l4, " %5.1f fps emu %.2fms draw %.2fms out %uB snd %ums@%u ",
+                snprintf(l4, sizeof l4,
+                         " %5.1f fps emu %.2fms draw %.2fms out %uB snd %ums@%u underruns %u ",
                          fps, emu_ms, draw_ms, (unsigned)out_bytes,
                          (unsigned)(audio_queued_frames() * 1000u / AUDIO_RATE),
-                         (unsigned)g.apu.sample_rate);
+                         (unsigned)g.apu.sample_rate, audio_underruns);
                 lines[0] = l0; lines[1] = l1; lines[2] = l2; lines[3] = l3; lines[4] = l4;
                 render_overlay(&r, lines, 5);
             }
@@ -524,6 +549,11 @@ int main(int argc, char **argv)
             fps_frames = 0;
             fps_window_start = now;
         }
+        /* Work done this iteration, before sleeping: must fit in one frame. */
+        if (now - loop_start > worst_loop_ns)
+            worst_loop_ns = now - loop_start;
+        if (now - loop_start > FRAME_NS)
+            late_loops++;
         next_frame += FRAME_NS;
         if (opt.unthrottled || now > next_frame + 5u * FRAME_NS)
             next_frame = now; /* hopelessly late (or resumed): do not fast-forward */
@@ -533,6 +563,12 @@ int main(int argc, char **argv)
 
     term_shutdown();
     audio_shutdown();
+    if (opt.stats)
+        fprintf(stderr,
+                "dmg-tty: %lu frames, %lu over budget (worst %.1f ms of %.1f), "
+                "audio %s, %u underruns\n",
+                frame, late_loops, (double)worst_loop_ns / 1e6, (double)FRAME_NS / 1e6,
+                have_audio ? "on" : "off", audio_underruns);
     /* Always on exit: for RTC cartridges this also stamps the current time. */
     if (!flush_save(&cart, sav_path, true))
         fprintf(stderr, "dmg-tty: cannot write '%s'\n", sav_path);

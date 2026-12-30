@@ -78,7 +78,11 @@ terminal): with redirected stdin there is no keyboard.
 | Q, Ctrl+C | Quit |
 
 Options: `--color auto|truecolor|256|16`, `--palette NAME`, `--turbo N`,
-`--mute`, `--hold-ms N`, `--frames N`, `--unthrottled`.
+`--mute`, `--hold-ms N`, `--frames N`, `--unthrottled`, `--stats`.
+
+Sound glitches: the debug overlay (O) shows `snd <latency>@<rate> underruns <n>`.
+If the underrun counter goes up when you hear a gap, the emulator could not
+feed the sound card in time; if it does not, look at the output device.
 
 Buttons can be remapped with `--bind BUTTON=KEY` (repeatable), for example
 `--bind a=j --bind b=k --bind start=space`. Buttons: `up down left right a b

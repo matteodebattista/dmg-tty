@@ -92,7 +92,12 @@ void audio_write(const int16_t *frames, size_t count)
 
 size_t audio_queued_frames(void)
 {
-    size_t queued = fill;
+    /*
+     * Only buffers the device actually holds count. Frames still being
+     * collected in the current buffer are NOT playing: counting them would
+     * hide a starved device behind a non-zero number.
+     */
+    size_t queued = 0;
     unsigned i;
 
     if (!is_open)

@@ -17,7 +17,10 @@ void audio_shutdown(void);
 /* Queues interleaved L/R frames. Frames that do not fit are dropped. */
 void audio_write(const int16_t *frames, size_t count);
 
-/* Frames queued but not played yet: the current output latency. */
+/*
+ * Frames handed to the device and not played yet: the output latency.
+ * Zero means the device has run dry and is producing a gap right now.
+ */
 size_t audio_queued_frames(void);
 
 #endif
