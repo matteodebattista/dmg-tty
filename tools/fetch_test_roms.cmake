@@ -1,4 +1,5 @@
-# Downloads Blargg's Game Boy test ROMs into tests/roms/ (git-ignored).
+# Downloads the third-party test ROMs into tests/roms/ (git-ignored):
+# Blargg's CPU/timing ROMs, dmg-acid2 and the Mooneye test suite.
 #
 #   cmake -P tools/fetch_test_roms.cmake
 #
@@ -57,3 +58,41 @@ foreach(rom IN LISTS ROMS)
         message(WARNING "Failed to download ${rom}: ${status}")
     endif()
 endforeach()
+
+# --- single files and archives from other sources ---------------------------
+function(fetch url out)
+    if(EXISTS "${out}")
+        return()
+    endif()
+    message(STATUS "Fetching ${url}")
+    if(CURL)
+        execute_process(
+            COMMAND "${CURL}" --fail --silent --show-error --location --create-dirs
+                    --output "${out}" "${url}"
+            RESULT_VARIABLE code ERROR_VARIABLE status)
+    else()
+        file(DOWNLOAD "${url}" "${out}" STATUS status TLS_VERIFY ON)
+        list(GET status 0 code)
+    endif()
+    if(NOT code EQUAL 0)
+        file(REMOVE "${out}")
+        message(WARNING "Failed to download ${url}: ${status}")
+    endif()
+endfunction()
+
+fetch("https://github.com/mattcurrie/dmg-acid2/releases/download/v1.0/dmg-acid2.gb"
+      "${DEST}/acid2/dmg-acid2.gb")
+fetch("https://raw.githubusercontent.com/mattcurrie/dmg-acid2/master/img/reference-dmg.png"
+      "${DEST}/acid2/reference-dmg.png")
+
+# Mooneye: prebuilt ROMs come as one archive with a single top-level folder.
+set(MTS "mts-20240926-1737-443f6e1")
+if(NOT EXISTS "${DEST}/mooneye/acceptance")
+    fetch("https://gekkio.fi/files/mooneye-test-suite/${MTS}/${MTS}.tar.xz" "${DEST}/${MTS}.tar.xz")
+    if(EXISTS "${DEST}/${MTS}.tar.xz")
+        file(ARCHIVE_EXTRACT INPUT "${DEST}/${MTS}.tar.xz" DESTINATION "${DEST}")
+        file(REMOVE_RECURSE "${DEST}/mooneye")
+        file(RENAME "${DEST}/${MTS}" "${DEST}/mooneye")
+        file(REMOVE "${DEST}/${MTS}.tar.xz")
+    endif()
+endif()

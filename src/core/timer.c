@@ -27,7 +27,12 @@ static void timer_update(gb_timer *t, uint16_t new_div, uint8_t new_tac)
 
 void gb_timer_reset(gb_timer *t)
 {
-    t->div = 0xABCC;
+    /*
+     * Hardware has 0xABCC here when the first cartridge opcode is fetched.
+     * Our clock ticks before each bus access, so we start one M-cycle short
+     * (checked against Mooneye's boot_div-dmgABCmgb).
+     */
+    t->div = 0xABCC - 4;
     t->tima = 0x00;
     t->tma = 0x00;
     t->tac = 0x00;

@@ -137,6 +137,7 @@ static void test_memory_map(void)
     CHECK_EQ(gb_bus_read(&g, 0x4000), 0x01);
     CHECK_EQ(gb_bus_read(&g, 0xA000), 0xFF); /* no cartridge RAM */
 
+    gb_bus_write(&g, 0xFF40, 0x00); /* LCD off: VRAM and OAM are unlocked */
     gb_bus_write(&g, 0x8000, 0x11);
     gb_bus_write(&g, 0xFE00, 0x22);
     gb_bus_write(&g, 0xFF80, 0x33);
@@ -153,7 +154,7 @@ static void test_memory_map(void)
     gb_bus_write(&g, 0xFFFF, 0xFF); /* IE: all 8 bits stored */
     CHECK_EQ(gb_bus_read(&g, 0xFFFF), 0xFF);
 
-    CHECK_EQ(gb_bus_read(&g, 0xFF00), 0xFF); /* JOYP idle */
+    CHECK_EQ(gb_bus_read(&g, 0xFF00), 0xCF); /* JOYP idle, both groups selected */
     CHECK_EQ(gb_bus_read(&g, 0xFF7F), 0xFF); /* unmapped I/O */
 
     gb_cart_free(&cart);
@@ -202,7 +203,7 @@ static void test_cart_errors(void)
 {
     gb_cart cart;
     size_t size;
-    uint8_t *rom = make_rom(0x19, 0, 0, &size); /* MBC5: not yet */
+    uint8_t *rom = make_rom(0x22, 0, 0, &size); /* MBC7: unsupported */
 
     CHECK_EQ(gb_cart_init(&cart, rom, 0x100), GB_CART_ERR_TOO_SMALL);
     CHECK_EQ(gb_cart_init(&cart, rom, size), GB_CART_ERR_UNSUPPORTED_MAPPER);

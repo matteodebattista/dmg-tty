@@ -63,5 +63,5 @@ static void mbc1_write_ram(gb_cart *c, uint16_t addr, uint8_t value)
 }
 
 const gb_cart_ops gb_cart_ops_mbc1 = {
-    "MBC1", mbc1_read_rom, mbc1_write_rom, mbc1_read_ram, mbc1_write_ram
+    "MBC1", mbc1_read_rom, mbc1_write_rom, mbc1_read_ram, mbc1_write_ram, NULL
 };

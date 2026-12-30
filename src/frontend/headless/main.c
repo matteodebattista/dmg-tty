@@ -6,6 +6,11 @@
  *   2. Blargg's memory protocol at 0xA000          (newer ROMs)
  *        A000 = status (0x80 running, 0x00 pass, else fail code)
  *        A001-A003 = signature DE B0 61, A004.. = zero-terminated text
+ *   3. Mooneye protocol: the ROM executes LD B,B (0x40) with
+ *        B,C,D,E,H,L = 3,5,8,13,21,34 on success, all 0x42 on failure
+ *
+ *   4. --expect-frame HASH: the final LCD picture (for visual tests such as
+ *        dmg-acid2, which cannot check themselves)
  *
  * Exit code: 0 pass, 1 fail, 2 no verdict (timeout / CPU locked), 3 usage.
  */
@@ -77,6 +82,51 @@ static bool poll_memory_protocol(const gb *g, runner *r)
     return true;
 }
 
+/* Mooneye test ROMs signal completion with a `LD B,B` software breakpoint. */
+static bool poll_mooneye(const gb *g, runner *r)
+{
+    const sm83 *c = &g->cpu;
+
+    if (c->halted || gb_bus_read(g, c->pc) != 0x40)
+        return false;
+    if (c->b == 3 && c->c == 5 && c->d == 8 && c->e == 13 && c->h == 21 && c->l == 34)
+        r->verdict = VERDICT_PASS;
+    else if (c->b == 0x42 && c->c == 0x42 && c->d == 0x42 && c->e == 0x42 && c->h == 0x42 &&
+             c->l == 0x42)
+        r->verdict = VERDICT_FAIL;
+    else
+        return false; /* an ordinary LD B,B in some other program */
+    return true;
+}
+
+/* Writes the LCD as a binary PGM (P5), shade 0 = white. */
+static bool dump_frame(const gb *g, const char *path)
+{
+    static const uint8_t gray[4] = { 0xFF, 0xAA, 0x55, 0x00 };
+    const uint8_t *fb = gb_framebuffer(g);
+    FILE *f = fopen(path, "wb");
+    int i;
+
+    if (!f)
+        return false;
+    fprintf(f, "P5\n%d %d\n255\n", GB_LCD_WIDTH, GB_LCD_HEIGHT);
+    for (i = 0; i < GB_LCD_WIDTH * GB_LCD_HEIGHT; i++)
+        fputc(gray[fb[i] & 3], f);
+    return fclose(f) == 0;
+}
+
+/* FNV-1a of the 160x144 shade buffer: a compact "expected picture". */
+static uint32_t frame_hash(const gb *g)
+{
+    const uint8_t *fb = gb_framebuffer(g);
+    uint32_t h = 2166136261u;
+    int i;
+
+    for (i = 0; i < GB_LCD_WIDTH * GB_LCD_HEIGHT; i++)
+        h = (h ^ fb[i]) * 16777619u;
+    return h;
+}
+
 /* Same line format as Gameboy Doctor, so logs can be diffed directly. */
 static void trace_line(const gb *g)
 {
@@ -114,7 +164,9 @@ static int usage(void)
             "usage: dmg-headless [options] <rom.gb>\n"
             "  --max-seconds N   emulated-time budget before giving up (default 120)\n"
             "  --trace           print one CPU state line per instruction to stdout\n"
-            "  --quiet           do not echo serial output\n");
+            "  --quiet           do not echo serial output\n"
+            "  --dump-frame F    write the final LCD contents to F as a PGM image\n"
+            "  --expect-frame H  verdict = final LCD hash equals H (hex, see output)\n");
     return 3;
 }
 
@@ -124,9 +176,10 @@ int main(int argc, char **argv)
     static runner r;
     gb_cart cart;
     gb_cart_status status;
-    const char *rom_path = NULL;
+    const char *rom_path = NULL, *dump_path = NULL;
     unsigned max_seconds = 120;
-    bool trace = false, quiet = false;
+    bool trace = false, quiet = false, done = false, have_expect = false;
+    uint32_t expect_hash = 0;
     uint64_t limit, stop_at = 0;
     uint8_t *data;
     size_t size = 0;
@@ -135,7 +188,12 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--max-seconds") == 0 && i + 1 < argc)
             max_seconds = (unsigned)strtoul(argv[++i], NULL, 10);
-        else if (strcmp(argv[i], "--trace") == 0)
+        else if (strcmp(argv[i], "--dump-frame") == 0 && i + 1 < argc)
+            dump_path = argv[++i];
+        else if (strcmp(argv[i], "--expect-frame") == 0 && i + 1 < argc) {
+            expect_hash = (uint32_t)strtoul(argv[++i], NULL, 16);
+            have_expect = true;
+        } else if (strcmp(argv[i], "--trace") == 0)
             trace = true;
         else if (strcmp(argv[i], "--quiet") == 0)
             quiet = true;
@@ -165,14 +223,15 @@ int main(int argc, char **argv)
     gb_set_serial_sink(&g, on_serial, &r);
 
     limit = (uint64_t)max_seconds * GB_CLOCK_HZ;
-    while (g.cycles < limit && !g.cpu.locked) {
+    while (g.cycles < limit && !g.cpu.locked && !done) {
         const uint64_t frame_end = g.cycles + GB_TCYCLES_PER_FRAME;
-        while (g.cycles < frame_end) {
+        while (g.cycles < frame_end && !done) {
             if (trace)
                 trace_line(&g);
+            done = poll_mooneye(&g, &r);
             gb_step(&g);
         }
-        if (poll_memory_protocol(&g, &r))
+        if (done || poll_memory_protocol(&g, &r))
             break;
         if (r.verdict != VERDICT_NONE) {
             /* Let the ROM finish printing the line (e.g. "Failed #3"). */
@@ -183,13 +242,21 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Visual tests have no self-reported result: the picture is the verdict. */
+    if (have_expect)
+        r.verdict = frame_hash(&g) == expect_hash ? VERDICT_PASS : VERDICT_FAIL;
+
     fflush(stdout);
-    fprintf(stderr, "\n[dmg-headless] %s: %s after %.2f emulated seconds (%s)\n", rom_path,
+    fprintf(stderr, "\n[dmg-headless] %s: %s after %.2f emulated seconds (%s, frame %08X)\n",
+            rom_path,
             r.verdict == VERDICT_PASS   ? "PASS"
             : r.verdict == VERDICT_FAIL ? "FAIL"
             : g.cpu.locked              ? "CPU LOCKED (illegal opcode)"
                                         : "NO VERDICT (timeout)",
-            (double)g.cycles / GB_CLOCK_HZ, cart.ops->name);
+            (double)g.cycles / GB_CLOCK_HZ, cart.ops->name, (unsigned)frame_hash(&g));
+
+    if (dump_path && !dump_frame(&g, dump_path))
+        fprintf(stderr, "dmg-headless: cannot write '%s'\n", dump_path);
 
     gb_cart_free(&cart);
     return r.verdict == VERDICT_NONE ? 2 : r.verdict;

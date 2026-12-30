@@ -1,22 +1,31 @@
 # dmg-tty
 
-A Nintendo Game Boy (DMG-01) emulator that runs in the terminal. Written in C11.
+A Nintendo Game Boy (DMG-01) emulator that runs in the terminal. Written in C11,
+no dependencies.
 
-Status: **Milestone 1** — CPU core, memory bus, timer, serial hook, ROM-only/MBC1
-cartridges and a headless test runner. No video or input yet.
+Status: CPU, timer, serial, PPU, joypad, OAM DMA, ROM-only/MBC1/MBC3/MBC5
+cartridges, battery saves, save states. No sound (the sound registers are
+storage only).
 
 ## Layout
 
 ```
 src/core/               emulation core: pure C, no OS or terminal dependencies
   sm83.[ch]             CPU, talks only to an sm83_bus (one callback = one M-cycle)
-  gb.[ch]               the machine: owns the components and the clock
+  gb.[ch]               the machine: owns the components, the clock, joypad, DMA
   bus.c                 memory map and I/O register dispatch
   timer.[ch]            DIV/TIMA/TMA/TAC (falling-edge model)
   serial.[ch]           SB/SC with an output hook for test ROMs
-  ppu.[ch]              placeholder: LY timing + VBlank IRQ only
-  cart.[ch], mbc1.c     cartridge loading and mappers
+  ppu.[ch]              modes, STAT/VBlank interrupts, scanline renderer
+  cart.[ch], mbc*.c     cartridge loading and mappers
+  state.c               save states
 src/frontend/headless/  dmg-headless: test runner (serial log, pass/fail exit code)
+src/frontend/tty/       dmg-tty: the playable terminal frontend
+  render.[ch]           framebuffer -> ANSI half-block stream (portable)
+  input.[ch]            key events -> button mask (portable)
+  term.h                platform interface: raw input, size, clock
+  term_win32.c          Windows console backend
+  term_posix.c          termios backend
 tests/unit/             dependency-free unit tests
 tests/roms/             third-party test ROMs (git-ignored, see below)
 tools/                  helper scripts
@@ -36,14 +45,56 @@ they are registered as CTest cases:
 ```sh
 cmake -P tools/fetch_test_roms.cmake
 cmake -S . -B build
-ctest --test-dir build
+ctest --test-dir build -j 8
 ```
+
+## Playing
+
+```sh
+build/dmg-tty game.gb
+```
+
+The picture needs a terminal of at least 160x73 cells for 1:1 output (reduce the
+font size or zoom out); smaller windows are scaled down, larger ones use an
+integer scale. Use a real console (Windows Terminal, conhost, any Unix
+terminal): with redirected stdin there is no keyboard.
+
+| Key | Action |
+|---|---|
+| Arrows / W A S D | D-pad |
+| X / Z | A / B |
+| Enter / Backspace | Start / Select |
+| P | Pause |
+| K / L | Save / load state (`<rom>.state`) |
+| O | Debug overlay (registers, timings) |
+| Q, Ctrl+C | Quit |
+
+Options: `--color auto|truecolor|256|16`, `--hold-ms N`, `--frames N`,
+`--unthrottled`.
+
+Battery-backed cartridge RAM is loaded from and written to `<rom>.sav` on exit.
+
+Key releases: the Windows console reports real key-up events, so buttons behave
+like a gamepad. Byte-stream terminals do not, so there a key stays pressed for
+`--hold-ms` after each character received and holding a key relies on the
+terminal's key repeat.
 
 ## Running a ROM headless
 
 ```sh
 build/dmg-headless tests/roms/cpu_instrs/cpu_instrs.gb
-build/dmg-headless --trace rom.gb > trace.log   # one CPU state line per instruction
+build/dmg-headless --trace rom.gb > trace.log    # one CPU state line per instruction
+build/dmg-headless --dump-frame out.pgm rom.gb   # final LCD picture
 ```
 
 Exit code: `0` pass, `1` fail, `2` no verdict (timeout or CPU locked), `3` usage/load error.
+
+## Accuracy
+
+- Blargg: `cpu_instrs`, `instr_timing`, `mem_timing`, `mem_timing-2`, `halt_bug` pass.
+- dmg-acid2: pixel-exact against the reference image.
+- Mooneye: the ROMs in `tests/mooneye_passing.txt` pass. Known failures on DMG:
+  `ppu/hblank_ly_scx_timing-GS`, `ppu/intr_2_mode0_timing_sprites` (mode 3 has a
+  fixed length), `ppu/lcdon_timing-GS`, `ppu/lcdon_write_timing-GS`,
+  `ppu/stat_lyc_onoff`, `timer/rapid_toggle`, `serial/boot_sclk_align`,
+  `mbc1/multicart_rom_8Mb`. MBC2 is not implemented.

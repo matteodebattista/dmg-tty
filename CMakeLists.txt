@@ -20,9 +20,12 @@ add_library(dmgcore STATIC
     src/core/cart.c
     src/core/gb.c
     src/core/mbc1.c
+    src/core/mbc3.c
+    src/core/mbc5.c
     src/core/ppu.c
     src/core/serial.c
     src/core/sm83.c
+    src/core/state.c
     src/core/timer.c)
 target_include_directories(dmgcore PUBLIC src)
 
@@ -30,12 +33,26 @@ target_include_directories(dmgcore PUBLIC src)
 add_executable(dmg-headless src/frontend/headless/main.c)
 target_link_libraries(dmg-headless PRIVATE dmgcore)
 
+# Terminal frontend: portable logic (renderer, input) + one platform file.
+add_library(dmgtty STATIC
+    src/frontend/tty/input.c
+    src/frontend/tty/render.c)
+target_include_directories(dmgtty PUBLIC src)
+if(WIN32)
+    target_sources(dmgtty PRIVATE src/frontend/tty/term_win32.c)
+else()
+    target_sources(dmgtty PRIVATE src/frontend/tty/term_posix.c)
+endif()
+
+add_executable(dmg-tty src/frontend/tty/main.c)
+target_link_libraries(dmg-tty PRIVATE dmgcore dmgtty)
+
 # --- Tests -----------------------------------------------------------------
 enable_testing()
 
-foreach(name test_sm83 test_system)
+foreach(name test_sm83 test_system test_video test_tty)
     add_executable(${name} tests/unit/${name}.c)
-    target_link_libraries(${name} PRIVATE dmgcore)
+    target_link_libraries(${name} PRIVATE dmgcore dmgtty)
     add_test(NAME unit.${name} COMMAND ${name})
 endforeach()
 
@@ -68,5 +85,22 @@ foreach(rom IN LISTS DMG_TEST_ROMS)
     if(EXISTS "${DMG_TEST_ROM_DIR}/${rom}")
         add_test(NAME "rom.${rom}"
                  COMMAND dmg-headless --quiet --max-seconds 120 "${DMG_TEST_ROM_DIR}/${rom}")
+    endif()
+endforeach()
+
+# dmg-acid2 is a visual test: the expected hash is the frame that matches the
+# project's reference image (reference-dmg.png) pixel for pixel.
+if(EXISTS "${DMG_TEST_ROM_DIR}/acid2/dmg-acid2.gb")
+    add_test(NAME "rom.acid2/dmg-acid2.gb"
+             COMMAND dmg-headless --quiet --max-seconds 2 --expect-frame B312E6F6
+                     "${DMG_TEST_ROM_DIR}/acid2/dmg-acid2.gb")
+endif()
+
+# Mooneye: only the ROMs listed as passing are registered (regression net).
+file(STRINGS "${CMAKE_SOURCE_DIR}/tests/mooneye_passing.txt" DMG_MOONEYE_ROMS REGEX "^[^#]")
+foreach(rom IN LISTS DMG_MOONEYE_ROMS)
+    if(EXISTS "${DMG_TEST_ROM_DIR}/mooneye/${rom}")
+        add_test(NAME "rom.mooneye/${rom}"
+                 COMMAND dmg-headless --quiet --max-seconds 20 "${DMG_TEST_ROM_DIR}/mooneye/${rom}")
     endif()
 endforeach()

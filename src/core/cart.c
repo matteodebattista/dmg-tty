@@ -34,7 +34,7 @@ static void rom_write_ram(gb_cart *c, uint16_t addr, uint8_t value)
 }
 
 const gb_cart_ops gb_cart_ops_rom = {
-    "ROM", rom_read_rom, rom_write_rom, rom_read_ram, rom_write_ram
+    "ROM", rom_read_rom, rom_write_rom, rom_read_ram, rom_write_ram, NULL
 };
 
 /* ------------------------------------------------------------- loading */
@@ -53,6 +53,7 @@ static size_t ram_size_from_header(uint8_t code)
 gb_cart_status gb_cart_init(gb_cart *c, const uint8_t *data, size_t size)
 {
     uint8_t checksum = 0;
+    bool has_ram;
     size_t i;
 
     memset(c, 0, sizeof *c);
@@ -68,11 +69,25 @@ gb_cart_status gb_cart_init(gb_cart *c, const uint8_t *data, size_t size)
         break;
     case 0x01: case 0x02: case 0x03:
         c->ops = &gb_cart_ops_mbc1;
+        c->m.mbc1.bank_lo = 1;
+        break;
+    case 0x0F: case 0x10: case 0x11: case 0x12: case 0x13:
+        c->ops = &gb_cart_ops_mbc3;
+        c->m.mbc3.rom_bank = 1;
+        c->m.mbc3.has_rtc = c->type == 0x0F || c->type == 0x10;
+        break;
+    case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E:
+        c->ops = &gb_cart_ops_mbc5;
+        c->m.mbc5.rom_bank = 1;
         break;
     default:
         return GB_CART_ERR_UNSUPPORTED_MAPPER;
     }
-    c->has_battery = c->type == 0x03 || c->type == 0x09;
+    has_ram = c->type == 0x02 || c->type == 0x03 || c->type == 0x08 || c->type == 0x09 ||
+              c->type == 0x10 || c->type == 0x12 || c->type == 0x13 || c->type == 0x1A ||
+              c->type == 0x1B || c->type == 0x1D || c->type == 0x1E;
+    c->has_battery = c->type == 0x03 || c->type == 0x09 || c->type == 0x0F || c->type == 0x10 ||
+                     c->type == 0x13 || c->type == 0x1B || c->type == 0x1E;
 
     /*
      * Trust the header for the bank count (always a power of two) but never
@@ -93,7 +108,7 @@ gb_cart_status gb_cart_init(gb_cart *c, const uint8_t *data, size_t size)
      * leave the RAM size byte at 0. Give those one 8 KiB bank.
      */
     c->ram_size = ram_size_from_header(data[HDR_RAM_SIZE]);
-    if (c->ram_size == 0 && (c->type == 0x02 || c->type == 0x03 || c->type == 0x08 || c->type == 0x09))
+    if (c->ram_size == 0 && has_ram)
         c->ram_size = 8u * 1024;
     if (c->ram_size) {
         c->ram = calloc(1, c->ram_size);
@@ -110,7 +125,6 @@ gb_cart_status gb_cart_init(gb_cart *c, const uint8_t *data, size_t size)
         checksum = (uint8_t)(checksum - data[i] - 1);
     c->header_checksum_ok = checksum == data[HDR_CHECKSUM];
 
-    c->m.mbc1.bank_lo = 1;
     return GB_CART_OK;
 }
 
@@ -127,7 +141,7 @@ const char *gb_cart_strerror(gb_cart_status status)
     case GB_CART_OK: return "ok";
     case GB_CART_ERR_TOO_SMALL: return "file too small to hold a cartridge header";
     case GB_CART_ERR_BAD_HEADER: return "invalid cartridge header";
-    case GB_CART_ERR_UNSUPPORTED_MAPPER: return "unsupported mapper (only ROM and MBC1 so far)";
+    case GB_CART_ERR_UNSUPPORTED_MAPPER: return "unsupported mapper (supported: ROM, MBC1, MBC3, MBC5)";
     case GB_CART_ERR_NO_MEMORY: return "out of memory";
     }
     return "unknown error";

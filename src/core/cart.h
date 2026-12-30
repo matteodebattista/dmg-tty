@@ -4,8 +4,8 @@
 /*
  * Cartridge: ROM image, external RAM and the mapper (MBC) in between.
  *
- * A mapper is a `gb_cart_ops` vtable. Adding MBC3/MBC5 (milestone 2) means
- * adding one file with four functions and one line in gb_cart_init().
+ * A mapper is a `gb_cart_ops` vtable: one file per mapper plus one line in
+ * gb_cart_init().
  */
 
 #include <stdbool.h>
@@ -20,6 +20,8 @@ typedef struct gb_cart_ops {
     void (*write_rom)(gb_cart *c, uint16_t addr, uint8_t value); /* mapper registers */
     uint8_t (*read_ram)(const gb_cart *c, uint16_t addr);        /* 0xA000-0xBFFF */
     void (*write_ram)(gb_cart *c, uint16_t addr, uint8_t value);
+    /* Optional (may be NULL): on-cartridge hardware that needs the clock. */
+    void (*tick)(gb_cart *c, unsigned tcycles);
 } gb_cart_ops;
 
 struct gb_cart {
@@ -43,6 +45,21 @@ struct gb_cart {
             uint8_t bank_hi; /* 2 bits */
             bool mode;       /* 0 = simple, 1 = advanced banking */
         } mbc1;
+        struct {
+            bool ram_enable; /* also gates the RTC registers */
+            uint8_t rom_bank; /* 7 bits */
+            uint8_t select;   /* 0x00-0x03 RAM bank, 0x08-0x0C RTC register */
+            uint8_t latch_prev;
+            bool has_rtc;
+            uint8_t rtc[5];     /* live S, M, H, DL, DH */
+            uint8_t latched[5]; /* snapshot taken by the 0 -> 1 latch write */
+            uint32_t subsecond; /* T-cycles into the current second */
+        } mbc3;
+        struct {
+            bool ram_enable;
+            uint16_t rom_bank; /* 9 bits, bank 0 is selectable */
+            uint8_t ram_bank;  /* 4 bits */
+        } mbc5;
     } m;
 };
 
@@ -62,5 +79,7 @@ const char *gb_cart_strerror(gb_cart_status status);
 /* Mapper implementations. */
 extern const gb_cart_ops gb_cart_ops_rom;
 extern const gb_cart_ops gb_cart_ops_mbc1;
+extern const gb_cart_ops gb_cart_ops_mbc3;
+extern const gb_cart_ops gb_cart_ops_mbc5;
 
 #endif
